@@ -502,20 +502,23 @@ const Engine=(()=>{
      Mahsup günü: alıcının borcu = İASB − PPB (+ VDB, KDV mahsupta ödeniyorsa). Eksiye düşerse kalan avans alıcıya iade edilir.
      İskonto ilk avans gününün ertesinden mahsup gününün bir gün öncesine kadar her takvim günü işler. PTF’si olmayan gün hesaba girmez (tahmin yok). */
   function avansLine(c,ym,S,s,e,MW,dv,mwh,nd){
-    const A=c.avans,hol=S.hol,K=S.kdv,mk=(S.market||{})[ym]||{},ptf=mk.ptf||{},pH=mk.ptfH||{},r=+A.rate||0,deb={};let edb=0,miss=0,kM=0;
+    const A=c.avans,hol=S.hol,K=S.kdv,mk=(S.market||{})[ym]||{},ptf=mk.ptf||{},pH=mk.ptfH||{},r=+A.rate||0,deb={},rowsD=[],rowsC=[];let edb=0,miss=0,kM=0;
     for(let d=s;d<=e;d=addDays(d,1)){const dd=d.slice(8),h=pH[dd],hk=h?Object.keys(h).filter(k=>/^\d+$/.test(k)&&h[k]!=null&&isFinite(+h[k])):[];let v=null;
       if(hk.length>=23)v=hk.reduce((a,k)=>a+(+h[k]),0)*dv(d)/24;else if(ptf[dd]!=null&&isFinite(+ptf[dd]))v=dv(d)*(+ptf[dd]);
-      if(v==null){miss++;continue}edb+=v;kM+=dv(d);const pd=epias(d,hol);deb[pd]=(deb[pd]||0)+v}
+      const pd=A.vade==='excel'?(()=>{const w=dow(d);return addDays(d,w===4||w===5?4:w===6?3:2)})():epias(d,hol);
+      rowsD.push({d,pd,ptf:v==null?null:v/(dv(d)||1),mwh:dv(d),edb:v});
+      if(v==null){miss++;continue}edb+=v;kM+=dv(d);deb[pd]=(deb[pd]||0)+v}
     const pp=(A.ppb||[]).filter(x=>x&&x.date).map(x=>({date:x.date,amt:+x.amt||0,rec:x.recorded||null})),ppb=pp.reduce((a,x)=>a+x.amt,0),st=A.settle;
     let bal=0,disc=0;const t0=pp.map(x=>x.date).sort()[0];
-    if(t0&&st)for(let t=t0;t<st;t=addDays(t,1)){if(t>t0)disc+=bal*r/360;bal+=pp.filter(x=>x.date===t).reduce((a,x)=>a+x.amt,0)-(deb[t]||0)}
+    // iskonto: ilk avans gününün ertesinden mahsup gününe kadar (discIncl: mahsup günü dahil — Ek-2a dosyası), her gün önceki günün kalan bakiyesi × oran / 360
+    if(t0&&st)for(let t=t0;A.discIncl?t<=st:t<st;t=addDays(t,1)){const dd=t>t0?bal*r/360:0;disc+=dd;const pin=pp.filter(x=>x.date===t).reduce((a,x)=>a+x.amt,0);bal+=pin-(deb[t]||0);rowsC.push({t,pp:pin,edb:deb[t]||0,disc:dd,bal})}
     const amt=edb-disc,kdv=amt*K,ms=amt-ppb+(A.kdvNet?kdv:0),part=miss>0,tag=part?` · kısmi (${nd-miss}/${nd} gün PTF)`:'';
     // avans “Elle kayıt” olarak zaten girildiyse (rec) nakit akışına ikinci kez girmez; sözleşme satırında tahsil edilmiş sayılır
     const dues=pp.map((x,i)=>({k:'pp'+(i||''),date:x.date,label:'Ön ödeme (avans, KDV hariç)'+(x.rec?' · elle kayıtlarda':''),amt:x.amt,recorded:!!x.rec}));
     // kalan avans iadesi ters yönlü nakit akışıdır (Madre öder): pozitif tutar + out işareti
     if(st)dues.push({k:'ms',date:nextBiz(st,hol),label:(ms>=0?'Mahsup · avansı aşan enerji bedeli (tahsil)':'Mahsup · kalan avans iadesi ('+c.firm+'’a ödenecek)')+(A.kdvNet?' · KDV dahil':' · KDV hariç')+tag,amt:Math.abs(ms),out:ms<0});
     if(!A.kdvNet)dues.push({k:'kdv',date:nextBiz(A.kdvDate||st,hol),label:'KDV'+tag,amt:kdv});
-    const fx={est:part,part,miss,formula:'AF',avgPtf:null,avans:{edb,disc,ppb,ms,rate:r,kM,bal}};
+    const fx={est:part,part,miss,formula:'AF',avgPtf:null,avans:{edb,disc,ppb,ms,rate:r,kM,bal,days:rowsD,cal:rowsC,settle:st,kdvDate:A.kdvDate||st,kdvNet:!!A.kdvNet,incl:!!A.discIncl}};
     return {key:ym+'|'+c.id,ym,id:c.id,src:'sozlesme',c,side:c.side,firm:c.firm,group:c.group||'',cur:c.cur,mw:MW,mwh,unit:kM?amt/kM:null,amt,kdv,total:amt+kdv,note:c.payText||'',dues,pending:false,est:part,days:nd,prepaid:true,fx};
   }
   return {pad,parse,fmt,addDays,diffDays,monthDays,addMonths,dow,isBiz,nextBiz,lastBiz,epias,contractLine,toFormula,compile};
@@ -593,7 +596,18 @@ const XL=(()=>{
       f.push([`xl/worksheets/sheet${i+1}.xml`,`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${s.freeze?'<sheetViews><sheetView workbookViewId="0"><pane ySplit="'+s.freeze+'" topLeftCell="A'+(s.freeze+1)+'" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>':''}${cols?`<cols>${cols}</cols>`:''}<sheetData>${rows}</sheetData></worksheet>`])});
     return zip(f);
   }
-  return {read,write};
+  /* Word (.docx): tablolar satır satır (her hücre bir sütun), tablo dışı paragraflar tek hücreli satır. Denklem (OMML) metinleri de okunur. */
+  async function readDocx(buf){
+    const z=await unzip(buf);const x=await z.get('word/document.xml');if(!x)throw new Error('Word dosyası okunamadı (.docx biçiminde değil).');
+    const doc=X(x),body=all(doc,'body')[0];const rows=[];
+    const ptxt=p=>{let t='';const walk=n=>{for(const ch of n.childNodes){if(ch.nodeType!==1)continue;const ln=ch.localName;if(ln==='t')t+=ch.textContent;else if(ln==='tab')t+=' ';else if(ln==='br'||ln==='cr')t+='\n';else if(ln!=='instrText'&&ln!=='delText')walk(ch)}};walk(p);return t};
+    const ctxt=c=>all(c,'p').map(ptxt).map(s=>s.replace(/[  ]+/g,' ').trim()).filter(Boolean).join('\n');
+    const kids=n=>[...n.childNodes].filter(c=>c.nodeType===1);
+    const walkBody=n=>{for(const ch of kids(n)){if(ch.localName==='tbl'){kids(ch).filter(r=>r.localName==='tr').forEach(tr=>{const cells=kids(tr).filter(c=>c.localName==='tc').map(ctxt);if(cells.some(Boolean))rows.push(cells)})}
+      else if(ch.localName==='p'){const t=ptxt(ch).replace(/\s+/g,' ').trim();if(t)rows.push([t])}else if(ch.localName==='sdt'||ch.localName==='sdtContent')walkBody(ch)}};
+    walkBody(body);return {sheets:{Protokol:rows},order:['Protokol'],docx:true};
+  }
+  return {read,write,readDocx};
 })();
 
 /* ================= Excel ayrıştırıcıları: aylık rapor ve protokol ================= */
@@ -753,7 +767,19 @@ const Parse=(()=>{
     return {lines,paid,warn,hourPtf,listExtra};
   }
   // EFET Ek-2a protokolü
+  /* Ek-2a hesaplama Excel’i (Teslim Edilen Bakiye / Toplam Bakiye Günlük sayfaları): sözleşme değil; protokolle karşılaştırmak için ön ödeme ve iskonto oranı okunur */
+  function ek2a(book,fileName){
+    const sn=book.order.find(n=>/TOPLAM BAK/.test(up(n)));const rows=book.sheets[sn]||[];
+    const hi=rows.findIndex(r=>r.some(v=>typeof v==='string'&&/ÖN ÖDEME/.test(up(v))));const H=rows[hi]||[];
+    const col=re=>H.findIndex(v=>typeof v==='string'&&re.test(up(v)));const cP=col(/ÖN ÖDEME/),cF=col(/İSKONTO/),cH=col(/KÜM|KALAN BAK/);
+    const data=rows.slice(hi+1);let ppb=0;data.forEach(r=>{if(typeof r[cP]==='number')ppb+=r[cP]});
+    let rate=null;for(let i=1;i<data.length&&rate==null;i++){const f=data[i][cF],h=data[i-1][cH];if(typeof f==='number'&&typeof h==='number'&&h>0&&f>0)rate=Math.round(f*360/h*1e5)/1e5}
+    const txt=[];Object.values(book.sheets).forEach(rs=>rs.forEach(r=>r.forEach(v=>{if(typeof v==='string'&&/(mahsup|KDV bedeli)/i.test(v))txt.push(v.trim())})));
+    const firm=up((String(fileName).match(/^[^_\-\s.]+/)||[''])[0]);
+    return {ek2a:true,firm,ppb:ppb||null,rate,notes:txt.slice(0,4)};
+  }
   function protocol(book,fileName){
+    if(book.order.some(n=>/TOPLAM BAK/.test(up(n)))&&book.order.some(n=>/TESL[İI]M ED[İI]LEN/.test(up(n))))return ek2a(book,fileName);
     const rows=book.sheets[book.order[0]];const kv={};
     rows.forEach(r=>{const i=r.findIndex(v=>typeof v==='string'&&v.trim());if(i<0)return;const k=up(r[i]);const v=r.slice(i+1).find(x=>x!=null&&x!=='');if(v!=null)kv[k]=v});
     const g=w=>{const k=Object.keys(kv).find(k=>k.includes(w));return k?kv[k]:null};
@@ -766,7 +792,7 @@ const Parse=(()=>{
     const priceTxt=String(priceMain||payFormula||'');
     const pm=priceTxt.match(/([\d.,]+)\s*(TL|USD|\$|EUR)\s*\/?\s*MWH/i)||priceTxt.match(/([\d.,]+)\s*(TL|USD)/i);
     const price=pm?pn(pm[1]):null,cur=pm&&/USD|\$/i.test(pm[2])?'USD':'TL';
-    const cap=g('KAPASİTE');const mw=typeof cap==='number'?cap:pn((String(cap||'').match(/[\d.,]+/)||[])[0]);
+    const cap=g('KAPASİTE');const mw=typeof cap==='number'?cap:pn((String(cap||'').match(/(\d+(?:[.,]\d+)?)\s*MW/i)||String(cap||'').match(/[\d.,]+/)||[])[1]||(String(cap||'').match(/[\d.,]+/)||[])[0]);
     const tem=String(g('TEMİNAT')||'');let coll=null,temNote='';const noTem=t=>/sağlamayacak|sağlanmayacak|talep etmeyecek|talep edilmeyecek|vermeyecek|verilmeyecek|istemeyecek|istenmeyecek|alınmayacak|teminat\s+yok/i.test(t);
     // teminat metni yalnızca çerçeve sözleşmeye / teminat protokolüne atıf yapıyorsa (tutar yok): teminat bu protokolde tanımlı değil, not olarak saklanır
     const temRef=tem&&!/[\d.]+(?:,\d+)?\s*(TL|USD)/i.test(tem)&&/ÇERÇEVE|TEMİNAT PROTOKOL|HÜKÜMLERİNE TABİ/i.test(up(tem));
@@ -795,6 +821,30 @@ const Parse=(()=>{
     else if(pdates.length){const dd=+pdates[0].d.slice(8);pay={t:'S',day:dd};ptext=keyTxt;warn.push(`Ödeme metninde tarih var (${pdates.map(x=>x.d.split('-').reverse().join('.')).join(', ')}) ama sözleşme birden çok ayı kapsıyor; her ayın ${dd}’si varsayıldı, kontrol edin.`)}
     else{pay={t:'S',day:20};ptext=payTxt?payTxt.replace(/\s+/g,' ').trim().slice(0,200):'İzleyen ayın 20’si';warn.push('Protokolde ödeme günü bulunamadı; teslim ayını izleyen ayın 20’si varsayıldı. Doğru değilse “Düzenleyerek ekle” ile değiştirin.')}
     if(!start||!end)warn.push('Teslim başlangıç/bitiş tarihi okunamadı; “Düzenleyerek ekle” ile girin.');else if(end<start)warn.push('Bitiş tarihi başlangıçtan önce görünüyor; kontrol edin.');
+    /* ---- Ön ödemeli (avans + iskonto) protokol: “Ön Ödeme Tutarı” tablosu + iskonto oranı (% … / 360) + mahsuplaşma ve KDV günü ---- */
+    const ppTxt=String(g('ÖN ÖDEME')||'');const ppb=[...ppTxt.matchAll(/(\d{1,2})[./](\d{1,2})[./](\d{4})\s+([\d.]+(?:,\d+)?)\s*(TÜRK LİRASI|TL|USD|\$)?/gi)].map(x=>({date:`${x[3]}-${pad(+x[2])}-${pad(+x[1])}`,amt:pn(x[4])})).filter(x=>x.amt>0);
+    if(ppb.length){
+      const allTxt=Object.values(kv).map(String).join('\n');const DAYS=['PAZAR','PAZARTESİ','SALI','ÇARŞAMBA','PERŞEMBE','CUMA','CUMARTESİ'];const dn=d=>DAYS[new Date(d+'T00:00:00Z').getUTCDay()];const tr=d=>d.split('-').reverse().join('.');
+      const rm=allTxt.match(/(\d+(?:[.,]\d+)?)\s*%\s*\/\s*360/)||allTxt.match(/%\s*(\d+(?:[.,]\d+)?)\s*\/\s*360/);const rate=rm?Math.round(pn(rm[1])*1e4)/1e6:0;
+      if(!rate)warn.push('İskonto oranı (“% … /360”) protokolde bulunamadı; iskontosuz hesaplandı. “Düzenleyerek ekle” ile oranı girin.');
+      const tot=(ppTxt.match(/TOPLAM\s+([\d.]+(?:,\d+)?)/i)||[])[1];const ppSum=ppb.reduce((a,x)=>a+x.amt,0);if(tot&&Math.abs(pn(tot)-ppSum)>1)warn.push(`Ön ödeme tablosunun toplamı (${tot}) satırların toplamıyla (${nfx(ppSum)}) tutmuyor; kontrol edin.`);
+      const msTxt=String(g('MAHSUP')||payTxt);const MU=up(msTxt);const dts=[...MU.matchAll(/(\d{1,2})[./](\d{1,2})[./](\d{4})\s*([A-ZÇĞİÖŞÜ]+)?/g)].map(x=>({i:x.index,d:`${x[3]}-${pad(+x[2])}-${pad(+x[1])}`,w:DAYS.includes(x[4])?x[4]:null}));
+      const ki=MU.search(/KDV/);let kd=dts.find(x=>ki>=0&&x.i>ki)||null,sd=dts.find(x=>x!==kd)||null;
+      // gün adı tarihle tutmuyorsa ya da mahsup teslim döneminden önce görünüyorsa: aynı gün numarasıyla izleyen aylarda gün adı tutan tarih aranır
+      const fix=(x,what)=>{if(!x)return null;let d=x.d;const bad=(end&&d<=end)||(x.w&&dn(d)!==x.w);if(!bad)return d;
+        for(let k=1;k<=3;k++){const c=E.addMonths(d.slice(0,7),k)+'-'+d.slice(8);if((!end||c>end)&&(!x.w||dn(c)===x.w)){warn.push(`Protokolde ${what} tarihi “${tr(d)}${x.w?' '+x.w.charAt(0)+x.w.slice(1).toLocaleLowerCase('tr'):''}” yazıyor; ${end&&d<=end?'bu tarih teslim dönemi bitmeden önce':''}${end&&d<=end&&x.w&&dn(d)!==x.w?' ve ':''}${x.w&&dn(d)!==x.w?tr(d)+' aslında '+dn(d).charAt(0)+dn(d).slice(1).toLocaleLowerCase('tr'):''}. ${tr(c)} (${dn(c).charAt(0)+dn(c).slice(1).toLocaleLowerCase('tr')}) kabul edildi — karşı tarafla teyit edin.`);return c}}
+        warn.push(`Protokoldeki ${what} tarihi (${tr(d)}) teslim dönemiyle tutarsız görünüyor; kontrol edin.`);return d};
+      const settle=fix(sd,'mahsuplaşma'),kdvDate=fix(kd,'KDV ödeme')||settle;
+      if(!settle)warn.push('Mahsuplaşma tarihi bulunamadı; “Düzenleyerek ekle” ile girin.');
+      const kdvNet=!!(settle&&kdvDate===settle&&/KDV\s*DAHİL/.test(MU));
+      const pr='%'+new Intl.NumberFormat('tr-TR',{minimumFractionDigits:2,maximumFractionDigits:4}).format(rate*100);const ppStr=ppb.map(x=>`${tr(x.date)}’de ${nfx(x.amt)} TL`).join(', ');
+      return {warn,firm,fullName:cp,side:madreSells?'satis':'alis',cur:'TL',kind:'avans',price:null,
+        priceText:`AF = İASB ÷ teslim MWh · İASB = Σ(saatlik MWh × PTF) − iskonto (kalan avans × ${pr} / 360, günlük)`,group:'Ön Ödemeli KDV Hariç (TL)',mw:mw||0,start,end,
+        pay:{t:'P'},payText:`${ppStr} KDV hariç avans; ${settle?tr(settle)+' mahsuplaşma (kalan bakiye iade/tahsil)':'mahsup tarihi yok'}${kdvNet?' KDV dahil':kdvDate?'; KDV '+tr(kdvDate):''}`,
+        avans:{ppb,rate,settle,kdvDate,kdvNet,discIncl:true,vade:'excel'},overrideReport:true,
+        collateral:coll,status:'İmzalı',protocolDate:asDate(g('ANLAŞMA TARİHİ')||kv['TARİH:']||kv['TARİH']),
+        note:[`Ön ödemeli protokol (EFET Ek 2a${asDate(g('ANLAŞMA TARİHİ'))?', '+tr(asDate(g('ANLAŞMA TARİHİ'))):''}): ${nfx(mw||0)} MW baz yük, ${start?tr(start):'?'}–${end?tr(end):'?'}. Enerji bedeli EPİAŞ ödeme vadesinde (teslimden 2 iş günü sonra; Perşembe/Cuma +4, Cumartesi +3 gün — Ek-2a dosyasındaki kural) avanstan düşülür; kalan avansa yıllık ${pr}/360 günlük iskonto işler (mahsup günü dahil). Mahsup ${settle?tr(settle):'?'}${kdvNet?' KDV dahil':' KDV hariç, KDV '+(kdvDate?tr(kdvDate):'?')}.`,temNote,!temRef&&tem&&noTem(tem)?'Teminat: taraflar teminat vermeyecek.':''].filter(Boolean).join(' '),source:'Protokol: '+fileName}
+    }
     if(!(mw>0))warn.push('Kapasite (MW) okunamadı.');
     if(price==null&&!/PTF/i.test(priceTxt))warn.push('Fiyat okunamadı.');
     if(priceMain&&payFormula){const nums=t=>(String(t).match(/\d+(?:[.,]\d+)*/g)||[]).map(x=>pn(x)).filter(x=>x!=null&&x>0);const a=nums(priceMain),b=nums(payFormula);
@@ -1577,11 +1627,11 @@ function mahsupCard(){const F={};const add=(firm,side)=>{if(!firm)return;const k
   </div></section>`}
 function vYukle(){
   const st=S.settings;
-  let h=syncCard()+mahsupCard()+`<section class="card"><h2>Yeni protokol yükle <span class="n">EFET Ek-2a münferit sözleşme Excel’i</span></h2><div class="upl">
-   <label class="drop" id="drop_p" for="f_prot">Protokol Excel dosyalarını buraya bırakın ya da <b style="color:var(--accent)">dosya seçin</b><br><span style="font-size:12px">Birden fazla dosya seçebilirsiniz. Satıcı, alıcı, dönem, kapasite, fiyat, teminat ve ödeme günü okunur; eklemeden önce kontrol edersiniz.</span></label>
-   <input type="file" id="f_prot" accept=".xlsx" multiple hidden>
+  let h=syncCard()+mahsupCard()+`<section class="card"><h2>Yeni protokol yükle <span class="n">EFET Ek-2a münferit sözleşme · Word ya da Excel</span></h2><div class="upl">
+   <label class="drop" id="drop_p" for="f_prot">Protokol dosyalarını (Word .docx ya da Excel .xlsx) buraya bırakın ya da <b style="color:var(--accent)">dosya seçin</b><br><span style="font-size:12px">Birden fazla dosya seçebilirsiniz. Satıcı, alıcı, dönem, kapasite, fiyat, teminat ve ödeme günü okunur. Ön ödemeli (avans + iskonto) protokollerde ön ödeme, iskonto oranı, mahsup ve KDV günü de okunur; Ek-2a hesaplama Excel’ini birlikte seçerseniz protokolle karşılaştırılır. Eklemeden önce kontrol edersiniz.</span></label>
+   <input type="file" id="f_prot" accept=".xlsx,.docx" multiple hidden>
    ${S.upl.prot.map((p,i)=>protPreview(p,i)).join('')}
-   ${S.upl.prot.filter(p=>p.data).length>1?`<div><button class="btn primary" data-protall>Hepsini sözleşmelere ekle</button></div>`:''}
+   ${S.upl.prot.filter(p=>p.data&&!p.data.ek2a).length>1?`<div><button class="btn primary" data-protall>Hepsini sözleşmelere ekle</button></div>`:''}
   </div></section>`;
   const r=S.upl.rep;
   h+=`<section class="card"><h2>Aylık rapor yükle <span class="n">“A RAPOR” Excel’i (GENEL TOPLAM sayfası)</span></h2><div class="upl">
@@ -1600,11 +1650,15 @@ function vYukle(){
 }
 const payTxt=p=>!p?'':p.t==='D'?`Tutar ${dfmtY(p.date)}${p.kdvDate?', KDV '+dfmtY(p.kdvDate):' (KDV dahil)'}`:p.t==='T2'?'EPİAŞ T+2 günlük, KDV izleyen ay':p.t==='P'?'Ön ödemeli':p.t==='LBD'?`Ay sonu son iş günü, KDV ${p.kdvDay||20}’si`:`İzleyen ayın ${p.day||20}’si`;
 function protPreview(p,i){
+  if(p.data&&p.data.ek2a){const k=p.data;return `<div class="prev"><div class="h"><b>${esc(p.name)}</b><span class="pill acc">Ek-2a hesaplama dosyası</span>${(k.warn||[]).length?`<span class="pill warn">${k.warn.length} fark</span>`:k.checked?'<span class="pill pos">protokolle aynı</span>':''}</div>
+   ${(k.warn||[]).length?`<div class="warn" style="font-size:12.5px;margin:4px 0 6px">${k.warn.map(esc).join('<br>')}</div>`:''}
+   <dl class="kv"><dt>Ön ödeme</dt><dd>${k.ppb?money(k.ppb,'TL'):'—'}</dd><dt>İskonto oranı</dt><dd>${k.rate!=null?'%'+nf2.format(k.rate*100)+' / 360':'—'}</dd>${(k.notes||[]).length?`<dt>Dosyadaki notlar</dt><dd class="muted">${k.notes.map(esc).join('<br>')}</dd>`:''}</dl>
+   <div class="muted" style="font-size:12px">Bu dosya sözleşme olarak eklenmez; protokoldeki ön ödeme ve iskonto oranı bununla karşılaştırılır. Hesap, aynı kurallarla sistemde yapılır.</div></div>`}
   if(p.err)return `<div class="prev"><div class="h"><b>${esc(p.name)}</b><span class="pill neg">okunamadı</span></div><div class="neg">${esc(p.err)}</div></div>`;
   const c=p.data;const dup=Object.values(S.contracts).find(k=>k.firm===c.firm&&k.side===c.side&&k.mw===c.mw&&k.start===c.start&&k.end===c.end&&(c.price!=null?k.price===c.price:Parse.fold(k.priceText||'')===Parse.fold(c.priceText||'')));
   return `<div class="prev"><div class="h"><b>${esc(p.name)}</b>${p.added?'<span class="pill pos">eklendi</span>':dup?'<span class="pill warn">aynı sözleşme zaten kayıtlı</span>':''}${(c.warn||[]).length?`<span class="pill warn">${c.warn.length} uyarı</span>`:'<span class="pill pos">tüm alanlar okundu</span>'}</div>
    ${(c.warn||[]).length?`<div class="warn" style="font-size:12.5px;margin:4px 0 6px">${c.warn.map(esc).join('<br>')}</div>`:''}
-   <dl class="kv"><dt>Yön</dt><dd>${c.side==='satis'?'Satış · Madre satıcı, alıcı ödeme yapacak':'Alış · Madre alıcı, satıcıya ödeme yapılacak'}</dd><dt>Karşı taraf</dt><dd>${esc(c.fullName)}</dd><dt>Kısa ad</dt><dd><input data-pf="${i}" value="${esc(c.firm)}" style="width:200px" aria-label="Kısa ad"></dd><dt>Teslim dönemi</dt><dd>${dfmtY(c.start)} – ${dfmtY(c.end)}</dd><dt>Kapasite</dt><dd>${nf2.format(c.mw)} MW (saatlik)</dd><dt>Fiyat</dt><dd>${c.price!=null?money(c.price,c.cur,1)+' / MWh, KDV hariç':esc(c.priceText)}</dd><dt>Ödeme</dt><dd>${esc(c.payText)}</dd><dt>Teminat</dt><dd>${c.collateral?esc(c.collateral.text):'Teminat yok'}</dd><dt>Anlaşma tarihi</dt><dd>${dfmtY(c.protocolDate)}</dd><dt>Aylık tutar</dt><dd>${c.price!=null&&c.start?(()=>{const l=E.contractLine(c,c.start.slice(0,7),null,ctx());return l?`${moName(c.start.slice(0,7))}: ${nfM.format(l.mwh)} MWh · ${money(l.amt,c.cur)} + KDV`:'—'})():'—'}</dd></dl>
+   <dl class="kv"><dt>Yön</dt><dd>${c.side==='satis'?'Satış · Madre satıcı, alıcı ödeme yapacak':'Alış · Madre alıcı, satıcıya ödeme yapılacak'}</dd><dt>Karşı taraf</dt><dd>${esc(c.fullName)}</dd><dt>Kısa ad</dt><dd><input data-pf="${i}" value="${esc(c.firm)}" style="width:200px" aria-label="Kısa ad"></dd><dt>Teslim dönemi</dt><dd>${dfmtY(c.start)} – ${dfmtY(c.end)}</dd><dt>Kapasite</dt><dd>${nf2.format(c.mw)} MW (saatlik)</dd><dt>Fiyat</dt><dd>${c.price!=null?money(c.price,c.cur,1)+' / MWh, KDV hariç':esc(c.priceText)}</dd><dt>Ödeme</dt><dd>${esc(c.payText)}</dd><dt>Teminat</dt><dd>${c.collateral?esc(c.collateral.text):'Teminat yok'}</dd><dt>Anlaşma tarihi</dt><dd>${dfmtY(c.protocolDate)}</dd>${c.kind==='avans'&&c.avans?`<dt>Ön ödeme</dt><dd>${c.avans.ppb.map(x=>dfmtY(x.date)+' · '+money(x.amt,'TL')).join('<br>')}</dd><dt>İskonto</dt><dd>%${nf2.format(c.avans.rate*100)} / 360, günlük · mahsup günü dahil</dd><dt>Mahsup</dt><dd>${dfmtY(c.avans.settle)}${c.avans.kdvNet?' · KDV dahil':` · KDV ${dfmtY(c.avans.kdvDate)}`}</dd>`:''}<dt>Aylık tutar</dt><dd>${(c.price!=null||c.kind==='avans')&&c.start?(()=>{const l=E.contractLine(c,c.start.slice(0,7),null,ctx());return l?`${moName(c.start.slice(0,7))}: ${nfM.format(l.mwh)} MWh · ${money(l.amt,c.cur)} + KDV${l.fx&&l.fx.part?` <span class="muted">(kısmi: ${l.days-l.fx.miss}/${l.days} gün PTF açıklandı; kalan günler PTF açıklandıkça eklenir)</span>`:''}`:'—'})():'—'}</dd></dl>
    ${p.added||!S.canWrite?'':`<div><button class="btn primary sm" data-protadd="${i}">Sözleşmelere ekle</button> <button class="btn sm" data-protedit="${i}">Düzenleyerek ekle</button></div>`}</div>`;
 }
 function repPreview(r){
@@ -1618,14 +1672,21 @@ function repPreview(r){
    ${S.canWrite?`<div><button class="btn primary" id="r_apply">${moName(r.ym||S.ym)} verisini bu raporla güncelle</button></div>`:''}</div>`;
 }
 const fld=(id,label,inner,cls,hint)=>`<div class="fld ${cls||''}"><label for="${id}">${label}</label>${inner}${hint?`<div class="hint">${hint}</div>`:''}</div>`;
-async function readBook(file){return XL.read(await file.arrayBuffer())}
+async function readBook(file){if(/\.doc$/i.test(file.name))throw new Error('Eski Word biçimi (.doc) okunamıyor. Dosyayı Word’de açıp “Farklı kaydet → Word Belgesi (.docx)” ile kaydedip yükleyin.');return /\.docx$/i.test(file.name)?XL.readDocx(await file.arrayBuffer()):XL.read(await file.arrayBuffer())}
 function bindYukle(){
   const dz=(dropId,inpId,fn)=>{const d=$('#'+dropId),i=$('#'+inpId);if(!d)return;
     i.onchange=()=>{fn([...i.files]);i.value=''};
     d.addEventListener('dragover',e=>{e.preventDefault();d.classList.add('on')});d.addEventListener('dragleave',()=>d.classList.remove('on'));
     d.addEventListener('drop',e=>{e.preventDefault();d.classList.remove('on');fn([...e.dataTransfer.files].filter(f=>/\.xlsx$/i.test(f.name)))})};
   {const i=$('#f_sync');if(i)i.onchange=async()=>{const f=i.files[0];i.value='';if(!f)return;try{const j=JSON.parse(await f.text());if(!j||!j.E||j.app!=='madre-odeme-takip')throw new Error('Bu dosya Madre Enerji Rapor masaüstü ortak dosyası ya da yedeği değil.');S.upl.sync={name:f.name,saved:j.saved,by:j.by,ops:syncPlan(j)}}catch(e){S.upl.sync={err:e.message||String(e)}}render()}}
-  dz('drop_p','f_prot',async files=>{const out=[];for(const f of files){try{out.push({name:f.name,data:Parse.protocol(await readBook(f),f.name)})}catch(e){out.push({name:f.name,err:e.message||String(e)})}}S.upl.prot=out;render()});
+  dz('drop_p','f_prot',async files=>{const out=[];for(const f of files){try{out.push({name:f.name,data:Parse.protocol(await readBook(f),f.name)})}catch(e){out.push({name:f.name,err:e.message||String(e)})}}
+    // Ek-2a hesaplama dosyası: aynı firmanın ön ödemeli protokolüyle karşılaştır
+    out.filter(o=>o.data&&o.data.ek2a).forEach(o=>{const k=o.data;k.warn=[];const P=out.find(x=>x.data&&x.data.kind==='avans'&&(Parse.fold(o.name).includes(Parse.fold(x.data.firm))||out.filter(y=>y.data&&y.data.kind==='avans').length===1));if(!P)return;const c=P.data,ps=c.avans.ppb.reduce((a,x)=>a+x.amt,0);k.checked=true;
+      if(k.ppb&&Math.abs(k.ppb-ps)>1)k.warn.push(`Ön ödeme: hesaplama dosyasında ${nf2.format(k.ppb)} TL, protokolde ${nf2.format(ps)} TL.`);
+      if(k.rate!=null&&Math.abs(k.rate-c.avans.rate)>1e-5)k.warn.push(`İskonto oranı: hesaplama dosyasında %${nf2.format(k.rate*100)}, protokolde %${nf2.format(c.avans.rate*100)}.`);
+      (k.notes||[]).forEach(n=>{const mm=n.match(/(\d{1,2})\s+(Ocak|Şubat|Mart|Nisan|Mayıs|Haziran|Temmuz|Ağustos|Eylül|Ekim|Kasım|Aralık)\s+(\d{4})/i);if(!mm)return;const mi=['ocak','şubat','mart','nisan','mayıs','haziran','temmuz','ağustos','eylül','ekim','kasım','aralık'].indexOf(mm[2].toLocaleLowerCase('tr'))+1;const d=`${mm[3]}-${pad(mi)}-${pad(+mm[1])}`;
+        const ref=/mahsup/i.test(n)?c.avans.settle:/KDV/i.test(n)?c.avans.kdvDate:null;if(ref&&d!==ref&&d.slice(5)===ref.slice(5))k.warn.push(`Hesaplama dosyasındaki not “${mm[0]}” diyor; yıl ${ref.slice(0,4)} olmalı (yazım hatası, hesabı etkilemez).`);else if(ref&&d!==ref)k.warn.push(`Hesaplama dosyasındaki not “${mm[0]}”, protokoldeki tarih ${dfmtY(ref)}.`)})});
+    S.upl.prot=out;render()});
   dz('drop_r','f_rep',async files=>{const f=files[0];if(!f)return;try{const book=await readBook(f);const ym=Parse.detectMonth(f.name,book)||S.ym;S.upl.rep={name:f.name,book,ym,res:Parse.report(book,ym,S.settings.holidays,S.settings.epiasKdvDay)}}catch(e){S.upl.rep={name:f.name,err:e.message||String(e)}}render()});
   const d=$('#allc');if(d)d.addEventListener('toggle',()=>S._allOpen=d.open);
 }
@@ -1705,16 +1766,30 @@ function openLine(key){
   let b=`<div class="unv"><div class="muted" style="font-size:12px">Firma tam unvanı</div><div class="unv-n">${un?esc(un):'<span class="muted">Unvan girilmedi</span>'}</div>${S.canWrite?`<div class="unv-e"><input id="un_v" value="${esc(un)}" placeholder="Tam unvanı yazın"><button class="btn sm" id="un_s">Unvanı kaydet</button></div>`:''}</div>
   <dl class="kv"><dt>Yön</dt><dd>${l.side==='alis'?'Alış · Madre alıcı (ödeme yapılır)':'Satış · Madre satıcı (tahsilat yapılır)'}</dd><dt>Grup</dt><dd>${esc(l.group)}</dd><dt>Teslim ayı</dt><dd>${moName(l.ym)}${l.days&&l.days<E.monthDays(l.ym).length?` (${l.days} gün)`:''}</dd>${c?`<dt>Sözleşme dönemi</dt><dd>${dfmtY(c.start)} – ${dfmtY(c.end)}</dd><dt>Kapasite</dt><dd>${nf2.format(c.mw)} MW</dd><dt>Fiyat</dt><dd>${c.kind==='sabit'?money(c.price,c.cur,1)+' / MWh':esc(c.priceText)}</dd><dt>Ödeme koşulu</dt><dd>${esc(c.payText||payTxt(c.pay))}</dd>${c.collateral?`<dt>Teminat</dt><dd>${esc(c.collateral.text||'')}</dd>`:''}${c.protocolDate?`<dt>Anlaşma tarihi</dt><dd>${dfmtY(c.protocolDate)}</dd>`:''}<dt>Durum</dt><dd>${esc(c.status||'İmzalı')}</dd><dt>Kaynak</dt><dd>${esc(c.source||'')}</dd>${c.note?`<dt>Not</dt><dd class="warn">${esc(c.note)}</dd>`:''}`:`<dt>Rapordaki açıklama</dt><dd>${esc(l.note)}</dd><dt>Kaynak</dt><dd>${esc((S.months[l.ym]||{}).source||'')}</dd>`}
    <dt>Miktar</dt><dd>${nfM.format(l.mwh||0)} MWh${l.unit!=null?` · birim ${money(l.unit,l.cur,1)}`:''}</dd><dt>Tutar</dt><dd>${money(l.amt,l.cur,1)} + KDV ${money(l.kdv,l.cur,1)} = <b>${money(l.total,l.cur,1)}</b></dd><dt>${l.side==='alis'?'Ödenen':'Tahsil edilen'}</dt><dd>${money(l.paid,l.cur,1)} · kalan ${money(l.remaining,l.cur,1)}</dd></dl>`;
-  if(c&&c.kind!=='sabit'&&l.src==='sozlesme')b+=`<div class="sep">${moName(l.ym)} tutarı</div><div class="fg">${fld('o_amt','Bu ayın tutarı (KDV hariç)',`<input id="o_amt" class="num" inputmode="decimal" value="${l.amt!=null?nf2.format(l.amt):''}" placeholder="PTF/YEKDEM belli olunca girin">`,'full','Fiyat formüle bağlı olduğu için tutar elle girilir. KDV ve vade otomatik hesaplanır.')}</div>`;
+  if(c&&c.kind!=='sabit'&&c.kind!=='avans'&&l.src==='sozlesme')b+=`<div class="sep">${moName(l.ym)} tutarı</div><div class="fg">${fld('o_amt','Bu ayın tutarı (KDV hariç)',`<input id="o_amt" class="num" inputmode="decimal" value="${l.amt!=null?nf2.format(l.amt):''}" placeholder="PTF/YEKDEM belli olunca girin">`,'full','Fiyat formüle bağlı olduğu için tutar elle girilir. KDV ve vade otomatik hesaplanır.')}</div>`;
   if(l.dues.length)b+=`<div class="sep">Vadeler ve ödemeler</div><div class="scroll" style="max-height:320px"><table class="l mini"><thead><tr><th>Vade</th><th class="t">Kalem</th><th>Tutar</th><th>Gerçekleşen</th><th>Kalan</th></tr></thead><tbody>${l.dues.map(d=>`<tr><td>${dfmt(d.date)}</td><td class="t muted">${esc(d.label)}</td><td>${money(d.amt,l.cur,1)}</td><td>${d.amt==null?'—':`<input class="pin num" inputmode="decimal" data-pay="${esc(l.ym+'|'+l.id+'|'+d.k)}" value="${d.paid?nf2.format(d.paid):''}" placeholder="0,00" ${S.canWrite?'':'disabled'}>`}</td><td>${d.rem==null?'—':money(d.rem,l.cur,1)}</td></tr>`).join('')}</tbody></table></div>`;
   else if(l.prepaid)b+=`<p class="muted">Ön ödemeli sözleşme: bu ay için vade yok.</p>`;
-  const foot=S.canWrite?`${c&&c.kind!=='sabit'&&l.src==='sozlesme'?'<button class="btn primary" id="o_save">Tutarı kaydet</button>':''}${c?`<button class="btn" data-c="${esc(c.id)}">Sözleşmeyi düzenle</button>`:''}<button class="btn" id="dr_close">Kapat</button>`:'';
+  if(l.fx&&l.fx.avans&&l.fx.avans.cal&&l.fx.avans.cal.length)b+=avansDetail(l);
+  const foot=S.canWrite?`${c&&c.kind!=='sabit'&&c.kind!=='avans'&&l.src==='sozlesme'?'<button class="btn primary" id="o_save">Tutarı kaydet</button>':''}${c?`<button class="btn" data-c="${esc(c.id)}">Sözleşmeyi düzenle</button>`:''}<button class="btn" id="dr_close">Kapat</button>`:'';
   openDrawer(`${l.firm} · ${moName(l.ym)}`,b,foot);
   const cl=$('#dr_close');if(cl)cl.onclick=closeDrawer;
   const us=$('#un_s');if(us)us.onclick=async()=>{const v=$('#un_v').value.trim();const m={...(S.settings.unvan||{})};const kk=l.side+':'+Parse.fold(l.firm);if(v)m[kk]=v;else delete m[kk];if(await saveSettings({unvan:m})){S.settings={...S.settings,unvan:m};toast('Unvan kaydedildi');openLine(key)}};
   const os=$('#o_save');if(os)os.onclick=async()=>{const v=pn($('#o_amt').value);const ym=l.ym,md=S.months[ym];const ov={...((md&&md.overrides)||{})};if(v==null)delete ov[c.id];else ov[c.id]={amt:v};
     const ok=await W(async()=>{if(md)await S.db.doc('months/'+ym).update({overrides:ov});else await S.db.doc('months/'+ym).set({ym,overrides:ov})});if(ok){toast('Tutar kaydedildi');closeDrawer()}};
 }
+/* Ön ödemeli protokol hesabı — Ek-2a dosyası / rapordaki firma sayfası düzeninde: özet, teslim günleri, günlük bakiye */
+function avansDetail(l){
+  const a=l.fx.avans,cur=l.cur,m=v=>money(v,cur),pr='%'+nf2.format(a.rate*100);
+  const ms=a.ms,v=(String(l.firm).toLocaleLowerCase('tr').match(/[aeıioöuü](?=[^aeıioöuü]*$)/)||['a'])[0],ön='eiöü'.includes(v),msTxt=ms<0?`${esc(l.firm)}’${ön?'e':'a'} iade (Madre öder)`:`${esc(l.firm)}’${ön?'den':'dan'} tahsil (Madre alır)`;
+  let h=`<div class="sep">Ön ödeme hesabı (Ek-2a) ${l.fx.part?`<span class="pill warn">kısmi · ${l.days-l.fx.miss}/${l.days} gün PTF</span>`:'<span class="pill pos">tüm günlerin PTF’si var</span>'}</div>
+   <dl class="kv"><dt>Teslim hacmi</dt><dd>${nfM.format(a.kM)} MWh${l.fx.part?` <span class="muted">(PTF’si açıklanan günler)</span>`:''}</dd><dt>Teslim bedeli (EDB)</dt><dd>${m(a.edb)}</dd><dt>İskonto (EDBV)</dt><dd>− ${m(a.disc)}</dd><dt>İkili anlaşma bedeli</dt><dd><b>${m(l.amt)}</b> <span class="muted">KDV hariç · birim ${l.unit!=null?money(l.unit,cur,1):'—'} / MWh</span></dd><dt>KDV</dt><dd>${m(l.kdv)}</dd><dt>Toplam fatura</dt><dd>${m(l.total)}</dd>
+   <dt>Ön ödeme</dt><dd>${m(a.ppb)} <span class="muted">KDV hariç avans</span></dd><dt>Mahsup · ${dfmtY(a.settle)}</dt><dd><b>${m(Math.abs(ms))}</b> · ${msTxt}${a.kdvNet?' (KDV dahil)':' (KDV hariç)'}</dd>${a.kdvNet?'':`<dt>KDV ödemesi · ${dfmtY(a.kdvDate)}</dt><dd>${m(l.kdv)} · ${esc(l.firm)} öder</dd>`}</dl>
+   <p class="muted" style="font-size:12px;margin:6px 0">İskonto: her gün önceki günün kalan bakiyesi × ${pr} / 360${a.incl?', mahsup günü dahil':''}. Teslim bedeli EPİAŞ ödeme vadesinde bakiyeden düşülür. PTF’si açıklanmamış gün hesaba girmez (tahmin yok).</p>
+   <details><summary class="muted" style="cursor:pointer;font-size:13px">Teslim günleri (${a.days.length} gün)</summary><div class="scroll" style="max-height:300px"><table class="l mini"><thead><tr><th>Teslim</th><th>EPİAŞ vadesi</th><th>Ort. PTF</th><th>Hacim</th><th>Teslim bedeli</th></tr></thead><tbody>
+   ${a.days.map(r=>`<tr><td>${dfmt(r.d)} <span class="muted">${esc(dLong(r.d).split(' ').slice(-1)[0])}</span></td><td>${dfmt(r.pd)}</td><td>${r.ptf==null?'<span class="muted">PTF yok</span>':nf2.format(r.ptf)}</td><td>${nfM.format(r.mwh)}</td><td>${r.edb==null?'—':m(r.edb)}</td></tr>`).join('')}</tbody></table></div></details>
+   <details><summary class="muted" style="cursor:pointer;font-size:13px">Günlük bakiye ve iskonto (${a.cal.length} gün)</summary><div class="scroll" style="max-height:300px"><table class="l mini"><thead><tr><th>Tarih</th><th>Ön ödeme</th><th>Düşülen teslim bedeli</th><th>İskonto</th><th>Kalan bakiye</th></tr></thead><tbody>
+   ${a.cal.map(r=>`<tr${r.t===a.settle?' style="font-weight:600"':''}><td>${dfmt(r.t)}${r.t===a.settle?' · mahsup':''}</td><td>${r.pp?m(r.pp):''}</td><td>${r.edb?m(r.edb):''}</td><td>${r.disc?m(r.disc):''}</td><td>${m(r.bal)}</td></tr>`).join('')}</tbody></table></div></details>`;
+  return h}
 async function saveDueOv(ym,field,val){
   const md=S.months[ym]||{ym};const dov={...(md.dueOv||{})};if(val)dov[field]=val;else delete dov[field];
   const o={...md,dueOv:dov};S.months={...S.months,[ym]:o};sched();
@@ -1755,7 +1830,8 @@ function openContract(id,preset){
    ${fld('f_mw','Kapasite (MW, saatlik)',`<input id="f_mw" class="num" inputmode="decimal" value="${nf2.format(c.mw||0)}">`,'','Aylık MWh = MW × 24 × gün')}${fld('f_pdate','Anlaşma tarihi',`<input id="f_pdate" type="date" value="${c.protocolDate||''}">`)}
    ${fld('f_start','Teslim başlangıcı',`<input id="f_start" type="date" value="${c.start||''}">`)}${fld('f_end','Teslim bitişi',`<input id="f_end" type="date" value="${c.end||''}">`)}
    ${fld('f_pt','Ödeme kuralı',sel('f_pt',[['S','İzleyen ayın belirli günü, KDV dahil'],['LBD','Ay sonu son iş günü, KDV izleyen ay'],['T2','EPİAŞ T+2 günlük ödeme'],['P','Ön ödemeli (vade yok)'],['D','Belirli tarihte (tutar ve KDV tarihi)']],p.t),'')}${fld('f_pdd','Tutar ödeme tarihi (belirli tarih seçiliyse)',`<input id="f_pdd" type="date" value="${p.t==='D'?(p.date||''):''}">`)}${fld('f_pkd','KDV ödeme tarihi (ayrıysa)',`<input id="f_pkd" type="date" value="${p.t==='D'?(p.kdvDate||''):''}">`)}${fld('f_pday','Ödeme günü',`<input id="f_pday" type="number" min="1" max="28" value="${p.t==='LBD'?(p.kdvDay||20):(p.day||20)}">`,'','Hafta sonu / tatilse sonraki iş günü')}
-  </div><div class="sep">Teminat</div><div class="fg">${fld('f_ca','Tutar',`<input id="f_ca" class="num" inputmode="decimal" value="${col.amount?nf2.format(col.amount):''}">`)}${fld('f_cc','Para birimi',sel('f_cc',[['TL','TL'],['USD','USD']],col.cur||c.cur))}${fld('f_cd','En geç teslim',`<input id="f_cd" type="date" value="${col.due||''}">`)}${fld('f_cu','Geçerlilik',`<input id="f_cu" type="date" value="${col.until||''}">`)}</div>
+  </div>${c.kind==='avans'&&c.avans?`<div class="sep">Ön ödeme (avans + iskonto)</div><div class="fg">${(c.avans.ppb||[]).length<=1?fld('f_av_d','Ön ödeme tarihi',`<input id="f_av_d" type="date" value="${esc(((c.avans.ppb||[])[0]||{}).date||'')}">`)+fld('f_av_a','Ön ödeme tutarı (TL, KDV hariç)',`<input id="f_av_a" class="num" inputmode="decimal" value="${((c.avans.ppb||[])[0]||{}).amt!=null?nf2.format(c.avans.ppb[0].amt):''}">`):`<div class="full muted" style="font-size:13px">Ön ödemeler: ${c.avans.ppb.map(x=>dfmtY(x.date)+' · '+money(x.amt,'TL')).join(', ')}</div>`}
+     ${fld('f_av_r','Yıllık iskonto oranı (%)',`<input id="f_av_r" class="num" inputmode="decimal" value="${nf2.format((+c.avans.rate||0)*100)}">`,'','Günlük iskonto = önceki gün kalan bakiye × oran / 360')}${fld('f_av_s','Mahsuplaşma tarihi',`<input id="f_av_s" type="date" value="${esc(c.avans.settle||'')}">`)}${fld('f_av_k','KDV ödeme tarihi',`<input id="f_av_k" type="date" value="${esc(c.avans.kdvDate||'')}">`)}</div>`:''}<div class="sep">Teminat</div><div class="fg">${fld('f_ca','Tutar',`<input id="f_ca" class="num" inputmode="decimal" value="${col.amount?nf2.format(col.amount):''}">`)}${fld('f_cc','Para birimi',sel('f_cc',[['TL','TL'],['USD','USD']],col.cur||c.cur))}${fld('f_cd','En geç teslim',`<input id="f_cd" type="date" value="${col.due||''}">`)}${fld('f_cu','Geçerlilik',`<input id="f_cu" type="date" value="${col.until||''}">`)}</div>
   ${fld('f_note','Not',`<input id="f_note" value="${esc(c.note||'')}">`,'full')}`;
   const foot=S.canWrite?`<button class="btn primary" id="saveC">${isNew?'Sözleşmeyi ekle':'Kaydet'}</button>${isNew?'':'<button class="btn danger" id="delC" style="margin-left:auto">Sil</button>'}`:'';
   openDrawer(isNew?'Yeni sözleşme':c.firm,body,foot);if(!S.canWrite)return;
@@ -1764,6 +1840,12 @@ function openContract(id,preset){
     const pd=Math.min(28,Math.max(1,+g('f_pday')||20));o.pay=g('f_pt')==='D'?(g('f_pdd')?{t:'D',date:g('f_pdd'),kdvDate:g('f_pkd')||null}:{t:'S',day:pd}):g('f_pt')==='LBD'?{t:'LBD',kdvDay:pd}:g('f_pt')==='P'?{t:'P'}:g('f_pt')==='T2'?{t:'T2'}:{t:'S',day:pd};
     o.payText=o.payText&&!isNew&&JSON.stringify(o.pay)===JSON.stringify(c.pay)?o.payText:payTxt(o.pay);
     const ca=pn(g('f_ca'));o.collateral=ca?{amount:ca,cur:g('f_cc'),due:g('f_cd')||null,until:g('f_cu')||null,text:`${nf2.format(ca)} ${g('f_cc')}${g('f_cd')?' · en geç '+dfmtY(g('f_cd')):''}${g('f_cu')?' · '+dfmtY(g('f_cu'))+'’e kadar geçerli':''}`}:null;
+    if(o.kind==='avans'&&c.avans&&$('#f_av_s')){const A={...c.avans};if($('#f_av_d')){const a0=(A.ppb||[])[0]||{};A.ppb=[{...a0,date:g('f_av_d'),amt:pn(g('f_av_a'))||0}]}
+      A.rate=(pn(g('f_av_r'))||0)/100;A.settle=g('f_av_s')||null;A.kdvDate=g('f_av_k')||A.settle;o.avans=A;o.pay={t:'P'};
+      if(!A.settle)return toast('Mahsuplaşma tarihi gerekli.');
+      o.payText=`${(A.ppb||[]).map(x=>dfmtY(x.date)+'’de '+nf2.format(x.amt)+' TL').join(', ')} KDV hariç avans; ${dfmtY(A.settle)} mahsuplaşma${A.kdvNet?' KDV dahil':'; KDV '+dfmtY(A.kdvDate)}`;
+      o.priceText=`AF = İASB ÷ teslim MWh · İASB = Σ(saatlik MWh × PTF) − iskonto (kalan avans × %${nf2.format(A.rate*100)} / 360, günlük)`}
+    if(o.kind==='avans'&&!o.avans)return toast('Ön ödemeli sözleşme protokolden eklenmeli (ön ödeme ve mahsup bilgileri protokolden okunur).');
     if(o.kind==='sabit'&&o.price!=null&&!o.priceText)o.priceText=String(o.price);
     if(o.kind==='formul'&&o.formula&&!E.compile(o.formula))return toast('Formül anlaşılamadı. Yalnız PTF, YEK, sayılar ve + − * / ( ) kullanın.');
     if(!o.firm||!o.start||!o.end)return toast('Kısa ad, başlangıç ve bitiş gerekli.');if(o.end<o.start)return toast('Bitiş, başlangıçtan önce olamaz.');
@@ -1846,7 +1928,7 @@ document.addEventListener('click',e=>{
   const db=e.target.closest('[data-delbank]');if(db){const d=db.dataset.delbank;if(db.dataset.sure){W(async()=>{await S.db.doc('bank/'+d).delete();toast('Silindi')})}else{db.dataset.sure='1';db.textContent='Emin misiniz?';setTimeout(()=>{if(db.isConnected){db.dataset.sure='';db.textContent='Sil'}},3000)}return}
   const pa=e.target.closest('[data-protadd]');if(pa){const i=+pa.dataset.protadd,p=S.upl.prot[i];const fi=document.querySelector(`[data-pf="${i}"]`);if(fi)p.data.firm=Parse.up(fi.value)||p.data.firm;addContract(p.data).then(ok=>{if(ok){p.added=true;toast('Sözleşme eklendi');render()}});return}
   const pe=e.target.closest('[data-protedit]');if(pe){const i=+pe.dataset.protedit,p=S.upl.prot[i];const fi=document.querySelector(`[data-pf="${i}"]`);if(fi)p.data.firm=Parse.up(fi.value)||p.data.firm;openContract(null,{...p.data,_pi:i});return}
-  if(e.target.closest('[data-protall]')){(async()=>{let n=0;for(let i=0;i<S.upl.prot.length;i++){const p=S.upl.prot[i];if(!p.data||p.added)continue;const fi=document.querySelector(`[data-pf="${i}"]`);if(fi)p.data.firm=Parse.up(fi.value)||p.data.firm;if(await addContract(p.data)){p.added=true;n++}else break}if(n)toast(n+' sözleşme eklendi');render()})();return}
+  if(e.target.closest('[data-protall]')){(async()=>{let n=0;for(let i=0;i<S.upl.prot.length;i++){const p=S.upl.prot[i];if(!p.data||p.added||p.data.ek2a)continue;const fi=document.querySelector(`[data-pf="${i}"]`);if(fi)p.data.firm=Parse.up(fi.value)||p.data.firm;if(await addContract(p.data)){p.added=true;n++}else break}if(n)toast(n+' sözleşme eklendi');render()})();return}
   if(e.target.id==='k_save'){const d=$('#k_d').value,g=pn($('#k_g').value)||0,x=pn($('#k_x').value)||0,a=$('#k_a').value.trim();
     if(!d)return toast('Tarih seçin.');if(!a)return toast('Açıklama yazın.');if(!(g>0)&&!(x>0))return toast('Gelir ya da gider tutarını yazın.');if(g>0&&x>0)return toast('Gelir ve gideri aynı satıra yazmayın.');
     if($('#k_t')&&$('#k_t').value==='p'){const id='p'+Date.now().toString(36)+Math.random().toString(36).slice(2,5);const o={date:d,firm:Parse.up(a),desc:$('#k_c').value.trim()||a,side:g>0?'satis':'alis',cur:'TL',amt:Math.round((g||x)*100)/100,note:$('#k_n').value.trim(),created:new Date().toISOString()};
