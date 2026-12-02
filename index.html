@@ -992,19 +992,43 @@ function extendDaily(l,ym){
   rest.forEach(d=>{const dd=d.slice(8),pv=ptf[dd];const mw=dm?(+dm[dd]||0):perDay+(+adj[d]||0);let amt=null,approx=false;
     // saatlik profil + saatlik PTF varsa Σ(saatlik MWh × saatlik fiyat); yoksa günlük ortalama PTF ile (profil saatlere göre değişiyorsa tahmini)
     const ph=hP[dd],hv=hM&&hM[dd];
-    if(hv&&ph&&ph.length===24&&ph.every(v=>v!=null))amt=hv.reduce((a,q,h)=>a+(q||0)*fn(ph[h],yek||0),0);
+    let buyAmt=0,buyM=0;const epL=isEpias(l);
+    if(hv&&ph&&ph.length===24&&ph.every(v=>v!=null)){if(epL){amt=0;hv.forEach((q,h)=>{const v=(q||0)*fn(ph[h],yek||0);if(q>0)amt+=v;else if(q<0){buyAmt+=-v;buyM+=-q}})}else amt=hv.reduce((a,q,h)=>a+(q||0)*fn(ph[h],yek||0),0)}
     else if(pv!=null){amt=mw*fn(pv,yek||0);approx=!!(hv&&Math.max(...hv)-Math.min(...hv)>0.001);if(approx)nApprox++}
-    if(amt!=null)add+=amt;
-    l.dues.splice(l.dues.findIndex(x=>x.k==='kdv')>=0?l.dues.findIndex(x=>x.k==='kdv'):l.dues.length,0,{k:'g'+dd,date:E.epias(d,hol),label:`Günlük ${+dd}. gün (KDV hariç)${approx?' · tahmini, saatlik PTF girilmedi':''}`,amt,calc:true,calcMwh:mw,approx})});
-  const kd=l.dues.find(x=>x.k==='kdv');if(kd&&add){kd.amt=(kd.amt||0)+add*K}
+    if(amt!=null)add+=amt-buyAmt;
+    const at=()=>l.dues.findIndex(x=>x.k==='kdv')>=0?l.dues.findIndex(x=>x.k==='kdv'):l.dues.length;
+    l.dues.splice(at(),0,{k:'g'+dd,date:E.epias(d,hol),label:`${epL?'EPİAŞ’a satış · ':'Günlük '}${+dd}. gün (KDV hariç)${approx?' · tahmini, saatlik PTF girilmedi':''}`,amt,calc:true,calcMwh:mw,approx});
+    if(buyAmt>0.005)l.dues.splice(at(),0,{k:'b'+dd,date:E.epias(d,hol),label:`EPİAŞ’tan alış · ${+dd}. gün (KDV hariç) · ${nfM.format(buyM)} MWh`,amt:buyAmt,out:true,calc:true,calcMwh:buyM})});
+  const kd=l.dues.find(x=>x.k==='kdv');if(kd&&add){kd.amt=(kd.amt||0)+add*K;if(kd.amt<0){kd.amt=-kd.amt;kd.out=true;kd.label='KDV (EPİAŞ’a ödenecek, net)'}}
   l.amt=(l.amt||0)+add;l.kdv=(l.kdv||0)+add*K;l.total=l.amt+l.kdv;if(l.mwh)l.unit=l.amt/l.mwh;l.calcNote=`${+rest[0].slice(8)}–${+rest[rest.length-1].slice(8)}. günler PTF ile hesaplandı (${rule.formula})`;
 }
 /* Günlük (EPİAŞ T+2) kalemlerin KDV’si EPİAŞ’ın o ay için ilan ettiği KDV ödeme tarihinde ödenir. Tarih Ayarlar’da ay ay girilir; girilmemişse “izleyen ayın KDV günü” kuralı (tahmini). */
 const isDailyLine=l=>(l.dues||[]).some(d=>/^g\d\d$/.test(d.k));
 function applyEpiasKdv(lines,ym,dov){const dt=((S.settings.epiasKdvDates)||{})[ym];
   lines.forEach(l=>{if(!isDailyLine(l))return;l.dues=l.dues.map(d=>d.k!=='kdv'||(dov&&dov[l.id+'_kdv']&&dov[l.id+'_kdv'].date)?d:dt?{...d,date:dt,label:'KDV · EPİAŞ KDV vadesi'}:{...d,label:(d.label||'KDV')+' · tahmini (EPİAŞ KDV tarihi girilmedi)',kdvGuess:true})})}
+/* Raporda EPİAŞ satırı olmayan aylar (ör. rapor gelmemiş Aralık): sistemdeki alış − satış farkı saat saat EPİAŞ’la kapanır.
+   Fazla saatler EPİAŞ’a satış (tahsilat), açık saatler EPİAŞ’tan alış (ödeme); tutar = MWh × o saatin PTF’si. PTF açıklanmamış gün: tutar bekleniyor (tahmin yok). */
+let epCalcBusy=false; // epiasBalance kendi içinde monthModel çağırır; o iç çağrıda hesaplanan EPİAŞ satırı eklenmez
+function epiasCalcLine(r,ym){
+  if(ym<TODAY.slice(0,7)||r.lines.some(l=>isEpias(l)))return;
+  if(epCalcBusy)return;let R;epCalcBusy=true;try{R=epiasBalance(ym)}catch(e){R=null}finally{epCalcBusy=false}if(!R||!R.need)return;
+  const days=E.monthDays(ym),mk=S.market[ym]||{},ptf=mk.ptf||{},pH=mk.ptfH||{},hol=S.settings.holidays||[],K=S.settings.kdv??0.2,nx=E.addMonths(ym,1);
+  const dues=[];let sAmt=0,bAmt=0,sM=0,bM=0,priced=0,miss=0;
+  days.forEach((d,i)=>{const dd=d.slice(8),n=R.need[i]||[];let sm=0,bm=0;n.forEach(v=>{if(v>0)sm+=v;else if(v<0)bm+=-v});if(sm<0.0005&&bm<0.0005)return;
+    const ph=pH[dd],pv=ptf[dd],hasH=Array.isArray(ph)&&ph.length===24&&ph.every(v=>v!=null);let sa=null,ba=null;
+    if(hasH||pv!=null){sa=0;ba=0;n.forEach((v,h)=>{const p=hasH?+ph[h]:+pv;if(v>0)sa+=v*p;else if(v<0)ba+=-v*p});priced++;sAmt+=sa;bAmt+=ba}else miss++;
+    sM+=sm;bM+=bm;const pd=E.epias(d,hol),note=hasH?'':pv!=null?' · günlük ort. PTF ile':' · PTF açıklanınca hesaplanır';
+    if(sm>=0.0005)dues.push({k:'g'+dd,date:pd,label:`EPİAŞ’a satış · ${+dd}. gün (KDV hariç) · ${nfM.format(sm)} MWh${note}`,amt:sa,calc:true,calcMwh:sm});
+    if(bm>=0.0005)dues.push({k:'b'+dd,date:pd,label:`EPİAŞ’tan alış · ${+dd}. gün (KDV hariç) · ${nfM.format(bm)} MWh${note}`,amt:ba,out:true,calc:true,calcMwh:bm})});
+  if(!dues.length)return;
+  const net=priced?sAmt-bAmt:null,kdv=net==null?null:net*K;
+  dues.push({k:'kdv',date:E.nextBiz(nx+'-'+pad(S.settings.epiasKdvDay||20),hol),label:net!=null&&net<0?'KDV (EPİAŞ’a ödenecek, net)':'KDV',amt:kdv==null?null:Math.abs(kdv),out:net!=null&&net<0,calc:true});
+  r.lines.push({key:ym+'|EPIAS-SIS',ym,id:'EPIAS-SIS',src:'epias',firm:'EPİAŞ (GÖP)',side:'satis',group:'Günlük (TL)',cur:'TL',mw:null,mwh:sM-bM,
+    amt:net,kdv,total:net==null?null:net+kdv,unit:null,source:'Sistem hesabı · EPİAŞ dengesi × PTF',pending:net==null,dues,epCalc:{sM,bM,sAmt,bAmt,priced,miss},
+    note:`Sistemdeki anlaşmalara göre EPİAŞ dengesi: fazla saatlerde EPİAŞ’a satış ${nfM.format(sM)} MWh, açık saatlerde EPİAŞ’tan alış ${nfM.format(bM)} MWh. Tutar = MWh × o saatin PTF’si${miss?`; ${miss} günün PTF’si henüz açıklanmadı (tutar bekleniyor)`:''}. Aylık rapor yüklenince rapordaki EPİAŞ satırı geçerli olur.`,
+    calcNote:`EPİAŞ dengesinden hesaplandı · satış ${nfM.format(sM)} MWh, alış ${nfM.format(bM)} MWh`})}
 function monthModel(ym){
-  const r=linesFor(ym),dov=(S.months[ym]||{}).dueOv||{};applyAdj(r.lines,ym);applyEpiasKdv(r.lines,ym,dov);
+  const r=linesFor(ym),dov=(S.months[ym]||{}).dueOv||{};applyAdj(r.lines,ym);epiasCalcLine(r,ym);applyEpiasKdv(r.lines,ym,dov);
   if(r.src==='rapor')r.lines.forEach(l=>{if(l.src==='rapor'){l.dues=l.dues.map(d=>({...d}));
     {const ptf=(S.market[ym]||{}).ptf||{},g=l.dues.filter(d=>d.est);if(g.length>1&&g.every(d=>ptf[d.k.slice(1)]>0)){const tot=g.reduce((a,d)=>a+ptf[d.k.slice(1)],0),sum=g.reduce((a,d)=>a+(d.amt||0),0);let acc=0;g.forEach((d,i)=>{d.amt=i<g.length-1?sum*ptf[d.k.slice(1)]/tot:sum-acc;acc+=d.amt})}}
     extendDaily(l,ym)}});
