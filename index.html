@@ -116,7 +116,8 @@ table.l.xtab tr.xman td{background:color-mix(in srgb,var(--accent-soft) 35%,tran
 .pin.filled-out{font-weight:700;color:var(--neg);background:var(--neg-soft);border-color:var(--neg)}
 .pastebox2{display:grid;grid-template-columns:2fr 1fr;gap:12px 16px;padding:14px 16px;border-bottom:1px solid var(--line)}
 @media (max-width:640px){.pastebox2{grid-template-columns:1fr}}
-table.ptft td{white-space:nowrap} table.ptft .pin{width:130px}
+table.ptft td{white-space:nowrap}
+label.odday{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--muted)}label.odday input{font:inherit;padding:4px 8px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink)}label.odday.on input{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)} table.ptft .pin{width:130px}
 code{font:12px var(--mono);background:var(--panel2);padding:1px 5px;border-radius:4px}
 .unv{background:var(--accent-soft);border-radius:8px;padding:10px 12px;margin-bottom:14px}
 .unv-n{font-weight:700;font-size:15px;margin-top:2px}
@@ -372,6 +373,19 @@ function importText(t){var o=JSON.parse(t);
   // dosyadakinden daha yeni yerel kayıtlar da sunucuya gitsin
   Object.keys(inc).forEach(function(p){dirty[gkey(p)]=1});
   st=build(E);persistNow();emit();scheduleSync();return n+' kayıt aktarıldı; sunucuya gönderiliyor'}
+/* Yedekten geri yükleme: veritabanını yedekteki hâline tamamen döndürür (yedekte olmayan kayıtlar silinir).
+   Yedekteki değerler “şimdi” zamanıyla yazılır; böylece sonradan yapılmış (ör. hatalı ya da yetkisiz) değişikliklerin üzerine geçer. */
+function restoreText(t,dry){var o=JSON.parse(t);var inc=o&&o.E&&typeof o.E==='object'?o.E:null;if(!inc)throw new Error('Bu dosya Madre Enerji Rapor yedeği değil');
+  var mx=0;Object.keys(E).forEach(function(p){if(E[p].t>mx)mx=E[p].t});var now=Math.max(Date.now(),mx+1),ch=0,del=0,add=0;
+  Object.keys(inc).forEach(function(p){var b=inc[p],a=E[p];if(!b)return;var same=a&&!!a.d===!!b.d&&JSON.stringify(a.v)===JSON.stringify(b.v);if(same)return;if(!a||a.d)add++;else ch++;
+    if(!dry){E[p]=b.d?{d:1,t:now,by:DEV}:{v:b.v,t:now,by:DEV};dirty[gkey(p)]=1}});
+  Object.keys(E).forEach(function(p){if(!(p in inc)&&!E[p].d){del++;if(!dry){E[p]={d:1,t:now,by:DEV};dirty[gkey(p)]=1}}});
+  if(!dry){st=build(E);persistNow();emit();scheduleSync()}return {saved:o.saved,add:add,ch:ch,del:del}}
+function pickRestore(){var i=document.createElement('input');i.type='file';i.accept='.json,application/json';i.onchange=function(){var f=i.files[0];if(!f)return;f.text().then(function(t){
+    var r=restoreText(t,true);var dt=r.saved?new Date(r.saved).toLocaleString('tr-TR'):'tarihi bilinmeyen';
+    if(!r.add&&!r.ch&&!r.del){toast('Veriler zaten bu yedekle aynı.');return}
+    if(!confirm('Veritabanı '+dt+' tarihli yedekteki hâline döndürülecek.\n\n• '+r.ch+' kayıt yedekteki değerine döner\n• '+r.add+' kayıt geri gelir\n• '+r.del+' kayıt (yedekten sonra eklenenler) silinir\n\nBu değişiklik tüm kullanıcılara yansır. Önce şu anki hâlin yedeği bilgisayarınıza indirilecek. Devam edilsin mi?'))return;
+    exportBackup();var x=restoreText(t,false);toast('Geri yüklendi: '+x.ch+' değişti, '+x.add+' geri geldi, '+x.del+' silindi · sunucuya gönderiliyor')}).catch(function(e){alert('Geri yüklenemedi: '+(e.message||e))})};i.click()}
 function pickImport(){var i=document.createElement('input');i.type='file';i.accept='.json,application/json';i.onchange=function(){var f=i.files[0];if(!f)return;f.text().then(function(t){var r=importText(t);toast(r)}).catch(function(e){alert('Aktarılamadı: '+(e.message||e))})};i.click()}
 function exportBackup(){dl('Madre_Enerji_Rapor_yedek_'+new Date().toISOString().slice(0,10)+'.json',new Blob([JSON.stringify({app:'madre-odeme-takip',format:2,saved:new Date().toISOString(),by:USER&&USER.email,E:E})],{type:'application/json'}))}
 
@@ -398,6 +412,7 @@ document.addEventListener('DOMContentLoaded',function(){
     '<details id="appbar_m" style="position:relative"><summary style="'+bs+';list-style:none">Menü</summary><div style="position:absolute;right:0;top:34px;background:var(--panel,#fff);border:1px solid var(--line,#E4E8EC);border-radius:10px;box-shadow:0 8px 28px rgba(40,50,60,.14);padding:6px;display:flex;flex-direction:column;gap:4px;min-width:230px;z-index:70">'+
       '<button id="ab_imp" style="'+bs+';text-align:left">Veri aktar (masaüstü dosyası / yedek / güncelleme)</button>'+
       '<button id="ab_bk" style="'+bs+';text-align:left">Yedeği indir</button>'+
+      '<button id="ab_rs" style="'+bs+';text-align:left">Yedekten geri yükle (tamamen o güne dön)</button>'+
       '<button id="ab_sync" style="'+bs+';text-align:left">Şimdi eşitle</button>'+
       '<button id="ab_out" style="'+bs+';text-align:left">Çıkış yap</button></div></details></div>');
   document.body.insertBefore(bar,document.body.firstChild);
@@ -416,6 +431,7 @@ document.addEventListener('DOMContentLoaded',function(){
   document.getElementById('ab_imp').onclick=function(){document.getElementById('appbar_m').open=false;pickImport()};
   document.getElementById('ab_imp2').onclick=pickImport;
   document.getElementById('ab_bk').onclick=function(){document.getElementById('appbar_m').open=false;exportBackup()};
+  document.getElementById('ab_rs').onclick=function(){document.getElementById('appbar_m').open=false;pickRestore()};
   document.getElementById('ab_sync').onclick=function(){document.getElementById('appbar_m').open=false;Object.keys(st).forEach(function(c){});listen();scheduleSync();toast('Eşitleniyor')};
   document.getElementById('ab_out').onclick=function(){if(!confirm('Çıkış yapılsın mı? Bu cihazdaki kayıtlı kopya silinir (sunucudaki veriler durur).'))return;var pend=Object.keys(dirty).length;if(pend&&!confirm(pend+' değişiklik henüz sunucuya gönderilmedi. Yine de çıkılsın mı?'))return;
     try{localStorage.removeItem(KEY)}catch(e){}E={};dirty={};lastST=0;st=build(E);emit();if(unsub)unsub();AUTH.signOut()};
@@ -433,7 +449,7 @@ document.addEventListener('DOMContentLoaded',function(){
     else{if(unsub){unsub();unsub=null}showLogin()}});
 });
 if('serviceWorker' in navigator&&location.protocol==='https:'){window.addEventListener('load',function(){navigator.serviceWorker.register('sw.js').catch(function(){})})}
-window.__madreApp={importText:importText,state:function(){return {user:USER&&USER.email,dirty:Object.keys(dirty).length,lastSync:lastSync,err:errMsg,entries:Object.keys(E).length,lastST:lastST}}};
+window.__madreApp={importText:importText,restoreText:restoreText,state:function(){return {user:USER&&USER.email,dirty:Object.keys(dirty).length,lastSync:lastSync,err:errMsg,entries:Object.keys(E).length,lastST:lastST}}};
 })();
 </script><script>
 /* ================= Tarih ve hesap motoru ================= */
@@ -479,17 +495,19 @@ const Engine=(()=>{
     if(c.kind==='avans'&&c.avans)return avansLine(c,ym,S,s,e,MW,dv,mwh,nd);
     let amt=null,dayAmt=null,fx=null;if(ov&&ov.amt!=null)amt=ov.amt;else if(c.kind==='sabit'&&c.price!=null)amt=mwh*c.price;
     else{const f=(c.formula&&compile(c.formula)?c.formula:null)||toFormula(c.priceText);const fn=f&&compile(f);
-      if(fn){const mk=(S.market||{})[ym]||{},ptf=mk.ptf||{},pH=mk.ptfH||{},yek=mk.yekG!=null?mk.yekG:mk.yekT,uP=/PTF/.test(f),uY=/YEK/.test(f);dayAmt={};let miss=0,sum=0,ps=0,pn=0;
+      if(fn){const mk=(S.market||{})[ym]||{},ptf=mk.ptf||{},pH=mk.ptfH||{},yU=S.yekUse&&S.yekUse[ym]!=null?+S.yekUse[ym]:null,yek=yU!=null?yU:mk.yekT!=null?mk.yekT:mk.yekG,uP=/PTF/.test(f),uY0=/YEK/.test(f);
+        // YEKDEM’in birim fiyattaki katsayısı. PTF içermeyen ve katsayısı ±1 olan formüllerde (ör. “3723 − YEKDEM”) enerji faturası sabit kısımdan kesilir, YEKDEM ayrı faturalanır.
+        const aY=uY0?fn(1000,1)-fn(1000,0):0,sep=uY0&&!uP&&Math.abs(Math.abs(aY)-1)<1e-9,uY=uY0&&!sep,fnE=sep?((p,y)=>fn(p,0)):fn;dayAmt={};let miss=0,sum=0,ps=0,pn=0;
         for(let d=s;d<=e;d=addDays(d,1)){const pv=ptf[d.slice(8)];if((uP&&pv==null)||(uY&&yek==null)){miss++;dayAmt[d]=null;continue}
           // saatlik profilde PTF’ye bağlı fiyat: her saat kendi miktarı × o saatin PTF’siyle (saatlik PTF yoksa günlük ortalama)
-          const hh=pH[d.slice(8)];if(HP&&uP&&!(dM&&dM[d.slice(8)]!=null)&&Array.isArray(hh)&&hh.length===24){let t=0;for(let h=0;h<24;h++)t+=HP[h]*fn(+hh[h]||0,yek||0);dayAmt[d]=t;sum+=t;ps+=t/(dv(d)||1);pn++;continue}
-          const pr=fn(pv||0,yek||0);dayAmt[d]=dv(d)*pr;sum+=dayAmt[d];ps+=pr;pn++}
+          const hh=pH[d.slice(8)];if(HP&&uP&&!(dM&&dM[d.slice(8)]!=null)&&Array.isArray(hh)&&hh.length===24){let t=0;for(let h=0;h<24;h++)t+=HP[h]*fnE(+hh[h]||0,yek||0);dayAmt[d]=t;sum+=t;ps+=t/(dv(d)||1);pn++;continue}
+          const pr=fnE(pv||0,yek||0);dayAmt[d]=dv(d)*pr;sum+=dayAmt[d];ps+=pr;pn++}
         // tahmin yok: PTF’si eksik günler hesaba katılmaz, tutar yalnız kayıtlı PTF günlerinden (kısmi) — PTF girildikçe tamamlanır
         let est=false,part=false;if(!miss)amt=sum;else if(pn>0){amt=sum;est=true;part=true}
         // Finansal: (sözleşme fiyatı − aylık ortalama PTF) × aylık MWh — ortalama, ayın sözleşme süresine giren günlerinden (ör. Kasım 6–30)
         let avgPtf=null;if(c.avgMode&&uP&&!(uY&&yek==null)){const pd=days.filter(d=>d>=s&&d<=e),pv=pd.map(d=>ptf[d.slice(8)]).filter(x=>x!=null&&isFinite(+x)).map(Number);
-          dayAmt={};if(pv.length){avgPtf=pv.reduce((a,x)=>a+x,0)/pv.length;const pr=fn(avgPtf,yek||0);miss=pd.length-pv.length;amt=(miss>0?pd.filter(d=>ptf[d.slice(8)]!=null&&isFinite(+ptf[d.slice(8)])).reduce((a,d)=>a+dv(d),0):mwh)*pr;ps=pr;pn=1;est=miss>0;part=miss>0}else{amt=null;miss=pd.length;pn=0}}
-        fx={est,part,avgPtf,formula:f,miss,needY:uY&&yek==null,needP:uP&&miss>0,yekSrc:uY?(mk.yekG!=null?'gerçekleşen':mk.yekT!=null?'tahmini':null):null,yek:uY?yek:null,avgPrice:pn?ps/pn:null}}}
+          dayAmt={};if(pv.length){avgPtf=pv.reduce((a,x)=>a+x,0)/pv.length;const pr=fnE(avgPtf,yek||0);miss=pd.length-pv.length;amt=(miss>0?pd.filter(d=>ptf[d.slice(8)]!=null&&isFinite(+ptf[d.slice(8)])).reduce((a,d)=>a+dv(d),0):mwh)*pr;ps=pr;pn=1;est=miss>0;part=miss>0}else{amt=null;miss=pd.length;pn=0}}
+        fx={est,part,avgPtf,formula:f,miss,needY:uY&&yek==null,needP:uP&&miss>0,yekSrc:uY?(yU!=null?'gerçekleşen':mk.yekT!=null?'tahmini':mk.yekG!=null?'gerçekleşen':null):null,yek:uY?yek:null,yekSep:sep,yekA:aY,yekUsed:uY0,avgPrice:pn?ps/pn:null}}}
     const kdv=amt==null?null:amt*K,p=c.pay||{t:'S',day:20},nx=addMonths(ym,1);
     const dues=[];
     if(p.t==='LBD'){dues.push({k:'t',date:lastBiz(ym,hol),label:'Tutar (KDV hariç) · ay sonu',amt});dues.push({k:'kdv',date:nextBiz(nx+'-'+pad(p.kdvDay||20),hol),label:'KDV',amt:kdv})}
@@ -1027,8 +1045,49 @@ function epiasCalcLine(r,ym){
     amt:net,kdv,total:net==null?null:net+kdv,unit:null,source:'Sistem hesabı · EPİAŞ dengesi × PTF',pending:net==null,dues,epCalc:{sM,bM,sAmt,bAmt,priced,miss},
     note:`Sistemdeki anlaşmalara göre EPİAŞ dengesi: fazla saatlerde EPİAŞ’a satış ${nfM.format(sM)} MWh, açık saatlerde EPİAŞ’tan alış ${nfM.format(bM)} MWh. Tutar = MWh × o saatin PTF’si${miss?`; ${miss} günün PTF’si henüz açıklanmadı (tutar bekleniyor)`:''}. Aylık rapor yüklenince rapordaki EPİAŞ satırı geçerli olur.`,
     calcNote:`EPİAŞ dengesinden hesaplandı · satış ${nfM.format(sM)} MWh, alış ${nfM.format(bM)} MWh`})}
+/* ===== YEKDEM =====
+   Ay sonunda fatura EPDK’nın tahmini YEKDEM’iyle kesilir. Gerçekleşen YEKDEM izleyen ayın 15’inde açıklanınca aynı fatura gerçekleşen YEKDEM’le yeniden hesaplanır ve fark mahsuplaşılır.
+   • Fiyatı YEKDEM’e bağlı sözleşmeler (ör. AXPO: PTF + (PTF+YEKDEM)×%1,72): mahsup = gerçekleşen YEKDEM’le tutar − faturalanan tutar.
+   • “Sabit − YEKDEM” sözleşmeler (ör. ERKİM 3723 − YEKDEM): enerji faturası sabit fiyattan; YEKDEM bedeli (MWh × YEKDEM) ayrı faturalanır, o da tahminiyle kesilip gerçekleşenle mahsuplaşılır.
+   Faturayı her zaman parayı alan taraf düzenler: tutar artıyorsa ilk faturayı kesen taraf fark faturası, azalıyorsa faturayı almış taraf iade faturası keser. */
+const yekFrom=()=>({bedel:S.settings.yekBedelFrom||'2026-12',mahsup:S.settings.yekMahsupFrom||'2026-11'});
+const yekMdDefault=ym=>E.nextBiz(E.addMonths(ym,1)+'-25',S.settings.holidays||[]);
+function yekContractFor(l,ym){
+  if(l.src==='sozlesme'&&l.c)return {c:l.c,L:l};
+  if(l.src!=='rapor'||!/YEK/i.test(l.group||''))return null;
+  const f=Parse.fold(l.firm),C=ctx();let best=null,bd=Infinity;
+  Object.values(S.contracts||{}).forEach(c=>{if(c.side!==l.side||c.cur&&l.cur&&c.cur!==l.cur)return;if(!/YEK/i.test((c.formula||'')+' '+(c.priceText||'')))return;
+    const cf=Parse.fold(c.firm);if(!(cf.startsWith(f)||f.startsWith(cf)))return;const L=E.contractLine(c,ym,null,C);if(!L||!L.fx||!L.fx.yekUsed)return;
+    const d=Math.abs((L.mwh||0)-(l.mwh||0));if(d<bd){bd=d;best={c,L}}});
+  return best&&bd<=Math.max(1,(l.mwh||0)*0.05)?best:null}
+let yekBusy=false;
+function applyYekdem(r,ym){
+  r.yek=[];if(yekBusy)return;yekBusy=true;
+  try{const F=yekFrom(),mk=S.market[ym]||{},yT=mk.yekT!=null?+mk.yekT:null,yG=mk.yekG!=null?+mk.yekG:null,K=S.settings.kdv??0.2,md=mk.yekMd||yekMdDefault(ym),C=ctx();
+    const src=r.lines.filter(l=>l.src==='rapor'||l.src==='sozlesme');
+    src.forEach(l=>{const m=yekContractFor(l,ym);if(!m||!m.L.fx||!m.L.fx.yekUsed)return;const fx=m.L.fx,sep=!!fx.yekSep,aY=fx.yekA||0,mwh=l.mwh||0,madreSeller=l.side==='satis';
+      const it={key:l.key,id:l.id,firm:l.firm,side:l.side,cur:l.cur||'TL',mwh,sep,aY,c:m.c,yT,yG,md,formula:fx.formula,invT:null,invG:null,delta:null,why:''};
+      if(sep){if(yT!=null)it.invT=mwh*Math.abs(aY)*yT;if(yG!=null)it.invG=mwh*Math.abs(aY)*yG;if(yT!=null&&yG!=null)it.delta=mwh*aY*(yG-yT)}
+      else{it.invT=l.amt!=null?l.amt:null;
+        if(yG!=null&&it.invT!=null){const R=E.contractLine(m.c,ym,null,{...C,yekUse:{[ym]:yG}});if(R&&R.amt!=null&&!(R.fx&&R.fx.part)&&R.mwh>0){it.invG=R.amt/R.mwh*mwh;it.delta=it.invG-it.invT}else it.why='Ayın tüm PTF’leri girilince hesaplanır'}
+        else if(it.invT==null)it.why=yT==null?'Tahmini YEKDEM girilmedi':'Fatura tutarı belli değil'}
+      if(yG==null&&!it.why)it.why='Gerçekleşen YEKDEM bekleniyor (izleyen ayın 15’inde açıklanır)';
+      // ayrı faturalanan YEKDEM bedeli (tahmini) — ay sonu faturası, enerji faturasıyla aynı vadede
+      if(sep&&ym>=F.bedel&&it.invT!=null){const yekToBuyer=aY<0,madrePays=yekToBuyer?madreSeller:!madreSeller,pd=((l.dues||[]).find(d=>d.k==='t'||d.k==='tk')||(l.dues||[])[0]||{}).date||E.nextBiz(E.addMonths(ym,1)+'-20',S.settings.holidays||[]);
+        const iss=yekToBuyer?(madreSeller?l.firm:'Madre'):(madreSeller?'Madre':l.firm),a=it.invT,kd=a*K;it.bedel={date:pd,amt:a+kd,madrePays,iss};
+        r.lines.push({key:ym+'|YKB-'+l.id,ym,id:'YKB-'+l.id,src:'yek',firm:l.firm,side:madrePays?'alis':'satis',group:'YEKDEM bedeli (tahmini)',cur:'TL',mw:null,mwh:0,amt:a,kdv:kd,total:a+kd,unit:null,pending:false,
+          dues:[{k:'tk',date:pd,label:`YEKDEM bedeli · tahmini ${nf2.format(yT)} TL/MWh × ${nfM.format(mwh)} MWh · KDV dahil · ${iss} düzenler`,amt:a+kd}],
+          source:'Sistem hesabı · tahmini YEKDEM',note:`${l.firm} sözleşmesinde fiyat “sabit ${aY<0?'−':'+'} YEKDEM”: enerji faturası sabit fiyattan, YEKDEM bedeli ayrı faturalanır. Tahmini YEKDEM ${nf2.format(yT)} TL/MWh × ${nfM.format(mwh)} MWh. Faturayı ${iss} düzenler. Gerçekleşen YEKDEM açıklanınca fark ayrıca mahsuplaşılır.`,calcNote:'Tahmini YEKDEM ile hesaplandı'})}
+      // mahsup (gerçekleşen − tahmini), KDV dahil; parayı alan taraf faturayı düzenler
+      if(ym>=F.mahsup&&it.delta!=null&&Math.abs(it.delta)>=0.005){const madreGets=madreSeller?it.delta>0:it.delta<0,sellerGets=it.delta>0,origIss=sep?(aY<0?'buyer':'seller'):'seller',recv=sellerGets?'seller':'buyer',kind=recv===origIss?'fark faturası':'iade faturası';
+        const a=Math.abs(it.delta),kd=a*K,iss=madreGets?'Madre':l.firm,payer=madreGets?l.firm:'Madre';it.mahsup={date:md,amt:a+kd,madreGets,iss,payer,kind};
+        r.lines.push({key:ym+'|YKM-'+l.id,ym,id:'YKM-'+l.id,src:'yek',firm:l.firm,side:madreGets?'satis':'alis',group:'YEKDEM mahsubu',cur:'TL',mw:null,mwh:0,amt:a,kdv:kd,total:a+kd,unit:null,pending:false,
+          dues:[{k:'ym',date:md,label:`YEKDEM mahsubu · ${kind} · ${iss} düzenler, ${payer} öder · KDV dahil`,amt:a+kd}],
+          source:'Sistem hesabı · gerçekleşen YEKDEM',note:`${moName(ym)} ${sep?'YEKDEM bedeli':'faturası'} tahmini YEKDEM (${nf2.format(yT??0)} TL/MWh) ile ${sep?'':'kesildi; '}gerçekleşen YEKDEM ${nf2.format(yG)} TL/MWh ile yeniden hesaplandı. Fark ${nf2.format(a)} TL + KDV: ${kind} ${iss} tarafından düzenlenir, ${payer} öder.`,calcNote:'Gerçekleşen YEKDEM ile mahsup'})}
+      r.yek.push(it)})}
+  finally{yekBusy=false}}
 function monthModel(ym){
-  const r=linesFor(ym),dov=(S.months[ym]||{}).dueOv||{};applyAdj(r.lines,ym);epiasCalcLine(r,ym);applyEpiasKdv(r.lines,ym,dov);
+  const r=linesFor(ym),dov=(S.months[ym]||{}).dueOv||{};applyAdj(r.lines,ym);epiasCalcLine(r,ym);applyYekdem(r,ym);applyEpiasKdv(r.lines,ym,dov);
   if(r.src==='rapor')r.lines.forEach(l=>{if(l.src==='rapor'){l.dues=l.dues.map(d=>({...d}));
     {const ptf=(S.market[ym]||{}).ptf||{},g=l.dues.filter(d=>d.est);if(g.length>1&&g.every(d=>ptf[d.k.slice(1)]>0)){const tot=g.reduce((a,d)=>a+ptf[d.k.slice(1)],0),sum=g.reduce((a,d)=>a+(d.amt||0),0);let acc=0;g.forEach((d,i)=>{d.amt=i<g.length-1?sum*ptf[d.k.slice(1)]/tot:sum-acc;acc+=d.amt})}}
     extendDaily(l,ym)}});
@@ -1106,13 +1165,15 @@ function render(){
   renderHeader();const v=$('#view');
   if(!S.db&&S.loaded<0){v.innerHTML=`<div class="empty"><b>Veritabanı kullanılamıyor</b>Sayfayı claude.ai’de oturum açmış olarak açın.</div>`;return}
   if(S.loaded<7){v.innerHTML='<div class="empty">Veriler yükleniyor…</div>';return}
-  const sx=window.scrollY;
+  const sx=window.scrollY,same=S._lastView===S.tab+'|'+S.ym,keep=same?[...v.querySelectorAll('.scroll,.xtop')].map(e=>[e.scrollTop,e.scrollLeft]):[];S._lastView=S.tab+'|'+S.ym;
+  const mh=v.offsetHeight;if(same&&mh)v.style.minHeight=mh+'px';
   v.innerHTML=({ozet:vOzet,sozlesme:vSozlesme,odeme:vOdeme,kasa:vKasa,teminat:vTeminat,piyasa:vPiyasa,yukle:vYukle,epias:vEpias}[S.tab]||vOzet)();
   if(S.tab==='yukle')bindYukle();
   if(S.tab==='piyasa')bindPiyasa();
   if(S.editKey){const i=document.querySelector(`[data-pay="${CSS.escape(S.editKey)}"],[data-gpay="${CSS.escape(S.editKey)}"]`);if(i){i.focus({preventScroll:true});i.select()}}
   if(S._qf){const q=$('#q');if(q){q.focus();q.setSelectionRange(q.value.length,q.value.length)}S._qf=0}
-  window.scrollTo(0,sx);
+  if(same){[...v.querySelectorAll('.scroll,.xtop')].forEach((e,i)=>{const k=keep[i];if(k){e.scrollTop=k[0];e.scrollLeft=k[1]}})}
+  window.scrollTo(0,sx);v.style.minHeight='';
 }
 function kpi(l,main,second,tone,s){return `<div class="kpi ${tone||''}"><div class="l">${l}</div>${main}${second||''}${s?`<div class="s">${s}</div>`:''}</div>`}
 function sourceBanner(mm){
@@ -1327,7 +1388,8 @@ function vOdeme(){
   const M=S.ym,all=duesInMonth(M),ur=S.settings.usdRate,days0=E.monthDays(M);
   const items=all.filter(x=>(!S.pside||x.l.side===S.pside)&&!(S.hidePaid&&x.d.amt!=null&&Math.abs(x.d.rem)<0.5));
   const kay=kayitIn(days0[0],days0[days0.length-1]).filter(k=>!S.pside||(S.pside==='satis'?k.gelir>0:k.gider>0));
-  const days=[...new Set([...items.map(x=>x.d.date),...kay.map(k=>k.date)])].sort();
+  if(S.odDay&&S.odDay.slice(0,7)!==M)S.odDay=null;
+  const days=[...new Set([...items.map(x=>x.d.date),...kay.map(k=>k.date)])].sort().filter(d=>!S.odDay||d===S.odDay);
   const pb=payBalances(M,all);
   const pastOpen=all.filter(x=>x.d.date<TODAY&&x.d.amt!=null&&x.d.rem>0.5);
   const hasUSD=all.some(x=>x.l.cur==='USD');
@@ -1352,10 +1414,10 @@ function vOdeme(){
      <div class="fld"><label for="k_m">Ödeme yöntemi</label><select id="k_m">${['Havale/EFT','Banka/Kart','Nakit','Otomatik Ödeme','Diğer'].map(x=>`<option>${x}</option>`).join('')}</select></div>
      <div class="fld" style="flex:1;min-width:140px"><label for="k_n">Not</label><input id="k_n"></div>
      <div class="fld"><label>&nbsp;</label><button class="btn primary" id="k_save">Ekle</button></div></div></div>`:''}
-   <div class="bar"><select id="psidef" aria-label="Filtre"><option value="">Gelir ve giderler</option><option value="alis"${S.pside==='alis'?' selected':''}>Sadece giderler (ödemeler)</option><option value="satis"${S.pside==='satis'?' selected':''}>Sadece gelirler (tahsilatlar)</option></select><label class="muted"><input type="checkbox" id="hidepaid"${S.hidePaid?' checked':''}> Kapananları gizle</label>
+   <div class="bar"><label class="odday${S.odDay?' on':''}" title="Seçtiğiniz günün ödemelerini gösterir; ay değişirse o aya geçer">Güne git <input type="date" id="odday" value="${esc(S.odDay||'')}"></label>${S.odDay?`<button class="btn sm" data-odall="1">Tüm ay</button>`:''}<select id="psidef" aria-label="Filtre"><option value="">Gelir ve giderler</option><option value="alis"${S.pside==='alis'?' selected':''}>Sadece giderler (ödemeler)</option><option value="satis"${S.pside==='satis'?' selected':''}>Sadece gelirler (tahsilatlar)</option></select><label class="muted"><input type="checkbox" id="hidepaid"${S.hidePaid?' checked':''}> Kapananları gizle</label>
    <span id="bulkzone" style="margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap">${S.canWrite&&pastOpen.length?`<button class="btn sm" id="bulkpast">Geçmiş ${pastOpen.length} açık kalemi “tamamı ödendi” say</button>`:''}</span></div>
    <div class="bar muted" style="font-size:12px"><span>“Tutar gir” ile gerçekleşen tutarı yazıp Enter’a basın; tutar Gerçekleşen Tutar sütununda yazılı kalır, “düzelt” ile değiştirebilirsiniz. Bakiye ve Kasa Net, o güne kadarki tüm tahsilat ve ödemeler vadesinde tam yapılmış gibi hesaplanır: gerçekleşen tutar girdiyseniz o, girmediyseniz ödenecek tutar kullanılır.</span></div>`;
-  if(!days.length)return h+`<div class="empty"><b>Bu ay kayıt yok</b>Filtreyi değiştirin, başka ay seçin ya da yeni kayıt ekleyin.</div></section>`;
+  if(!days.length)return h+(S.odDay?`<div class="empty"><b>${dfmtY(S.odDay)} tarihinde ödeme ya da tahsilat yok</b>Başka bir gün seçin ya da <a data-odall="1" style="cursor:pointer;color:var(--accent)">tüm ayı gösterin</a>.</div></section>`:`<div class="empty"><b>Bu ay kayıt yok</b>Filtreyi değiştirin, başka ay seçin ya da yeni kayıt ekleyin.</div></section>`);
   let b='';const balCell=(v,moved)=>`<td class="xbalc ${v==null?'':v<-0.5?'neg':''} ${moved?'':'still'}">${v==null?'—':tl(v)}</td>`;
   days.forEach(day=>{const it=items.filter(x=>x.d.date===day),kd=kay.filter(k=>k.date===day);
     b+=`<tr class="xday${day===TODAY?' xtoday':''}"><td colspan="8">${day.split('-').reverse().join('.')} <span>${new Intl.DateTimeFormat('tr-TR',{weekday:'long',timeZone:'UTC'}).format(new Date(day+'T00:00:00Z'))}${day===TODAY?' · BUGÜN':''}</span></td></tr>`;
@@ -1601,16 +1663,29 @@ function openEpDay(d){const B=epiasBalance(S.ym),i=B.days.indexOf(d);if(i<0)retu
 function vPiyasa(){
   const M=S.ym,mk=S.market[M]||{},days=E.monthDays(M),ptf=mk.ptf||{};
   const vals=days.map(d=>ptf[d.slice(8)]).filter(v=>v!=null),avg=vals.length?vals.reduce((a,b)=>a+b,0)/vals.length:null;
-  const yUse=mk.yekG!=null?['gerçekleşen',mk.yekG]:mk.yekT!=null?['tahmini',mk.yekT]:null;
-  const dis=S.canWrite?'':' disabled';
+  const dis=S.canWrite?'':' disabled';const F=yekFrom(),md=mk.yekMd||yekMdDefault(M);
   let h=`<div class="banner info"><span>Buraya girdiğiniz günlük PTF ve aylık YEKDEM değerleri, fiyatı PTF ya da YEKDEM’e bağlı sözleşmelerin tutarlarını otomatik hesaplar (Sözleşmeler, Ödemeler ve Kasa sekmeleri). Aylık rapor yüklenmiş aylarda rapordaki tutarlar geçerlidir.</span></div>`;
-  h+=`<section class="card"><h2>YEKDEM · ${moName(M)} <span class="n">TL/MWh</span></h2><div class="bar" style="border:0;align-items:flex-end">
-    <div class="fld"><label for="y_t">Tahmini YEKDEM (TL/MWh)</label><input id="y_t" class="num" inputmode="decimal" value="${mk.yekT!=null?nf2.format(mk.yekT):''}" placeholder="0,00" style="width:170px"${dis}></div>
-    <div class="fld"><label for="y_g">Gerçekleşen YEKDEM (TL/MWh)</label><input id="y_g" class="num" inputmode="decimal" value="${mk.yekG!=null?nf2.format(mk.yekG):''}" placeholder="açıklanınca girin" style="width:170px"${dis}></div>
-    <div style="padding-bottom:6px">${yUse?`Hesaplarda kullanılan: <b>${yUse[0]} YEKDEM ${nf2.format(yUse[1])}</b>`:'<span class="warn">YEKDEM girilmedi; YEKDEM’e bağlı sözleşmelerin tutarı hesaplanamıyor.</span>'}</div></div>
-    <div class="bar muted" style="font-size:12px;border-top:1px solid var(--line)">Gerçekleşen YEKDEM girildiğinde tahmini yerine o kullanılır; tutarlar kendiliğinden güncellenir.</div></section>`;
+  h+=`<section class="card"><h2>YEKDEM · ${moName(M)} teslimi <span class="n">TL/MWh</span></h2><div class="bar" style="border:0;align-items:flex-end;flex-wrap:wrap">
+    <div class="fld"><label for="y_t">Tahmini YEKDEM (EPDK) · faturada kullanılan</label><input id="y_t" class="num" inputmode="decimal" value="${mk.yekT!=null?nf2.format(mk.yekT):''}" placeholder="0,00" style="width:190px"${dis}></div>
+    <div class="fld"><label for="y_g">Gerçekleşen YEKDEM · açıklanma ${'15.'+E.addMonths(M,1).split('-').reverse().join('.')}</label><input id="y_g" class="num" inputmode="decimal" value="${mk.yekG!=null?nf2.format(mk.yekG):''}" placeholder="açıklanınca girin" style="width:190px"${dis}></div>
+    <div class="fld"><label for="y_md">Mahsup ödeme tarihi</label><input id="y_md" type="date" value="${esc(md)}" style="width:170px"${dis}></div>
+    <div style="padding-bottom:6px;font-size:13px">${mk.yekT!=null?`Ay sonu faturaları <b>tahmini ${nf2.format(mk.yekT)}</b> ile${mk.yekG!=null?` · mahsup <b>gerçekleşen ${nf2.format(mk.yekG)}</b> ile (fark ${nf2.format(mk.yekG-mk.yekT)} TL/MWh)`:' · gerçekleşen girilince mahsup hesaplanır'}`:mk.yekG!=null?`<span class="warn">Tahmini YEKDEM girilmedi: faturalar gerçekleşen ${nf2.format(mk.yekG)} ile hesaplanıyor, mahsup çıkmaz.</span>`:'<span class="warn">YEKDEM girilmedi; YEKDEM’e bağlı tutarlar hesaplanamıyor.</span>'}</div></div>
+    <div class="bar muted" style="font-size:12px;border-top:1px solid var(--line);display:block;line-height:1.55">Ay sonu faturası <b>tahmini</b> YEKDEM’le kesilir. Gerçekleşen YEKDEM izleyen ayın 15’inde açıklanınca aynı fatura gerçekleşen YEKDEM’le yeniden hesaplanır, fark mahsup tarihinde ödenir. Faturayı <b>parayı alan taraf</b> düzenler: tutar artıyorsa ilk faturayı kesen taraf <b>fark faturası</b>, azalıyorsa faturayı almış taraf <b>iade faturası</b> keser. Tahmini alanına faturada gerçekten kullanılan değeri yazın.</div></section>`;
+  {const mm=monthModel(M),Y=mm.yek||[];
+   if(Y.length){const K=S.settings.kdv??0.2,k=v=>v==null?null:v*(1+K);let inS=0,outS=0;
+    const rows=Y.map(it=>{const ms=M>=F.mahsup&&it.mahsup;if(ms){if(it.mahsup.madreGets)inS+=it.mahsup.amt;else outS+=it.mahsup.amt}
+      const typ=it.sep?`YEKDEM bedeli<div class="muted" style="font-size:11px">${it.aY<0?'sabit − YEKDEM':'sabit + YEKDEM'} · ayrı fatura</div>`:'YEKDEM’e bağlı fiyat<div class="muted" style="font-size:11px">fatura yeniden hesaplanır</div>';
+      const who=ms?`<b>${esc(it.mahsup.iss)}</b> ${it.mahsup.kind} düzenler · <b>${esc(it.mahsup.payer)}</b> öder<div class="muted" style="font-size:11px">ödeme ${dfmtY(it.mahsup.date)}</div>`:it.delta!=null&&Math.abs(it.delta)<0.005?'<span class="muted">fark yok</span>':M<F.mahsup&&it.delta!=null?'<span class="muted">sistemde takip edilmiyor</span>':`<span class="muted">${esc(it.why||'—')}</span>`;
+      return `<tr><td class="t" title="${esc(it.formula||'')}"><b>${esc(it.firm)}</b><div class="muted" style="font-size:11px">${it.side==='satis'?'Madre satıcı':'Madre alıcı'}</div></td><td class="t">${typ}</td><td>${nfM.format(it.mwh)}</td>
+        <td>${it.invT!=null?money(k(it.invT),'TL'):'—'}${it.bedel&&M>=F.bedel?`<div class="muted" style="font-size:11px">${dfmt(it.bedel.date)} · ${esc(it.bedel.iss)} düzenler</div>`:''}</td><td>${it.invG!=null?money(k(it.invG),'TL'):'<span class="muted">—</span>'}</td>
+        <td>${ms?`<b class="${it.mahsup.madreGets?'pos':'neg'}">${it.mahsup.madreGets?'+':'−'} ${money(it.mahsup.amt,'TL')}</b>`:'—'}</td><td class="t" style="white-space:normal;min-width:190px;font-size:12.5px">${who}</td></tr>`}).join('');
+    h+=`<section class="card"><h2>YEKDEM mahsubu · ${moName(M)} teslimi <span class="n">KDV dahil · ${Y.length} kalem</span></h2>
+     ${M<F.mahsup?`<div class="bar muted" style="font-size:12px">${moName(F.mahsup)} öncesi aylarda mahsuplar ödeme listesinden takip edildi; sistem yalnız hesabı gösterir, ödeme kalemi oluşturmaz.</div>`:''}
+     <div class="scroll"><table class="l"><thead><tr><th class="t">Firma</th><th class="t">Tür</th><th>Hacim (MWh)</th><th>Tahmini YEKDEM ile</th><th>Gerçekleşen YEKDEM ile</th><th>Mahsup</th><th class="t">Fatura ve ödeme</th></tr></thead><tbody>${rows}</tbody>
+     ${inS||outS?`<tfoot><tr><td class="t" colspan="5"><b>Toplam</b> <span class="muted">· Madre alacak ${money(inS,'TL')} · Madre öder ${money(outS,'TL')}</span></td><td><b class="${inS-outS<0?'neg':'pos'}">${inS-outS<0?'−':'+'} ${money(Math.abs(inS-outS),'TL')}</b></td><td class="t">net</td></tr></tfoot>`:''}</table></div>
+     <div class="bar muted" style="font-size:12px;display:block;line-height:1.55">“YEKDEM bedeli” satırlarında enerji faturası sabit fiyattan kesilir; YEKDEM bedeli (MWh × YEKDEM) ayrı faturadır${M>=F.bedel?' ve tahmini tutar Ödemeler’e enerji faturasıyla aynı vadede eklenir':''}. “YEKDEM’e bağlı fiyat” satırlarında fark, faturanın gerçekleşen YEKDEM (ve ayın kesin PTF’leri) ile yeniden hesaplanmasından çıkar. Mahsuplar Ödemeler’de “YEKDEM mahsubu” olarak görünür.</div></section>`}}
   const fl=formulaLines(M);
-  if(fl.length)h+=`<section class="card"><h2>${moName(M)} · PTF / YEKDEM’e bağlı sözleşmeler <span class="n">${fl.length} sözleşme</span></h2><div class="scroll"><table class="l"><thead><tr><th>Firma</th><th class="t">Yön</th><th>MW</th><th class="t">Formül</th><th>Ort. birim fiyat</th><th>MWh</th><th>Tutar (KDV hariç)</th><th class="t">Durum</th></tr></thead><tbody>${fl.map(l=>{const f=l.fx;const st=!f?'<span class="pill warn">Formül tanımsız · sözleşmeyi düzenleyin</span>':l.amt!=null&&f&&f.est?`<span class="pill warn">Tahmini · ${f.miss} gün PTF eksik</span>`:l.amt!=null?(f.yekSrc?`<span class="pill pos">Hesaplandı · ${f.yekSrc} YEKDEM</span>`:'<span class="pill pos">Hesaplandı</span>'):f.needY?'<span class="pill warn">YEKDEM bekleniyor</span>':`<span class="pill warn">PTF eksik · ${f.miss} gün</span>`;
+  if(fl.length)h+=`<section class="card"><h2>${moName(M)} · PTF / YEKDEM’e bağlı sözleşmeler <span class="n">${fl.length} sözleşme</span></h2><div class="scroll"><table class="l"><thead><tr><th>Firma</th><th class="t">Yön</th><th>MW</th><th class="t">Formül</th><th>Ort. birim fiyat</th><th>MWh</th><th>Tutar (KDV hariç)</th><th class="t">Durum</th></tr></thead><tbody>${fl.map(l=>{const f=l.fx;const st=!f?'<span class="pill warn">Formül tanımsız · sözleşmeyi düzenleyin</span>':l.amt!=null&&f&&f.est?`<span class="pill warn">Tahmini · ${f.miss} gün PTF eksik</span>`:l.amt!=null?(f.yekSep?'<span class="pill pos">Hesaplandı · YEKDEM ayrı faturalanır</span>':f.yekSrc?`<span class="pill pos">Hesaplandı · ${f.yekSrc} YEKDEM</span>`:'<span class="pill pos">Hesaplandı</span>'):f.needY?'<span class="pill warn">YEKDEM bekleniyor</span>':`<span class="pill warn">PTF eksik · ${f.miss} gün</span>`;
      return `<tr class="row" data-c="${esc(l.c.id)}"><td>${esc(l.firm)}</td><td class="t">${sidePill(l.side).replace('Ödeme','Alış').replace('Tahsilat','Satış')}</td><td>${nf2.format(l.mw||0)}</td><td class="t"><code>${esc(f?f.formula:(l.c.priceText||''))}</code></td><td>${f&&f.avgPrice!=null?money(f.avgPrice,l.cur,1):'—'}</td><td>${nfM.format(l.mwh)}</td><td>${money(l.amt,l.cur)}</td><td class="t">${st}</td></tr>`}).join('')}</tbody></table></div></section>`;
   h+=`<section class="card"><h2>Günlük PTF · ${moName(M)} <span class="n">TL/MWh · ${vals.length}/${days.length} gün girildi · ${Object.keys(mk.ptfH||{}).length} gün saatlik${avg!=null?` · ay ortalaması ${nf2.format(avg)}`:''}</span></h2>
    ${S.canWrite?`<div class="pastebox2"><div class="fld"><label for="ptf_paste">EPİAŞ’tan ya da Excel’den kopyalayıp yapıştırın</label><textarea id="ptf_paste" rows="4" placeholder="01.11.2026&#9;2.445,85&#10;02.11.2026&#9;2.185,16&#10;… saatlik veri de olur: 01.11.2026 00:00&#9;2.129,00">${esc(S._ptfText||'')}</textarea><div class="hint" id="ptf_prev">${S._ptfPrev||'Tarihli ya da tarihsiz satırlar olabilir. Tarih ve saat sütunlu saatlik veri yapıştırırsanız saatlik fiyatlar da saklanır; EPİAŞ gibi saatlik profilli günlük ödemeler bunlarla doğru hesaplanır.'}</div></div>
@@ -1812,8 +1887,8 @@ function openLine(key){
   const l=findLine(key);if(!l)return;const c=l.c;
   const un=unvanOf(l.side,l.firm,c);
   let b=`<div class="unv"><div class="muted" style="font-size:12px">Firma tam unvanı</div><div class="unv-n">${un?esc(un):'<span class="muted">Unvan girilmedi</span>'}</div>${S.canWrite?`<div class="unv-e"><input id="un_v" value="${esc(un)}" placeholder="Tam unvanı yazın"><button class="btn sm" id="un_s">Unvanı kaydet</button></div>`:''}</div>
-  <dl class="kv"><dt>Yön</dt><dd>${l.side==='alis'?'Alış · Madre alıcı (ödeme yapılır)':'Satış · Madre satıcı (tahsilat yapılır)'}</dd><dt>Grup</dt><dd>${esc(l.group)}</dd><dt>Teslim ayı</dt><dd>${moName(l.ym)}${l.days&&l.days<E.monthDays(l.ym).length?` (${l.days} gün)`:''}</dd>${c?`<dt>Sözleşme dönemi</dt><dd>${dfmtY(c.start)} – ${dfmtY(c.end)}</dd><dt>Kapasite</dt><dd>${E.prof(c)?esc(E.profTxt(E.prof(c)))+` <span class="muted">(günde ${nfM.format(E.prof(c).reduce((a,v)=>a+v,0))} MWh)</span>`:nf2.format(c.mw)+' MW'}</dd><dt>Fiyat</dt><dd>${c.kind==='sabit'?money(c.price,c.cur,1)+' / MWh':esc(c.priceText)}</dd><dt>Ödeme koşulu</dt><dd>${esc(c.payText||payTxt(c.pay))}</dd>${c.collateral?`<dt>Teminat</dt><dd>${esc(c.collateral.text||'')}</dd>`:''}${c.protocolDate?`<dt>Anlaşma tarihi</dt><dd>${dfmtY(c.protocolDate)}</dd>`:''}<dt>Durum</dt><dd>${esc(c.status||'İmzalı')}</dd><dt>Kaynak</dt><dd>${esc(c.source||'')}</dd>${c.note?`<dt>Not</dt><dd class="warn">${esc(c.note)}</dd>`:''}`:`<dt>Rapordaki açıklama</dt><dd>${esc(l.note)}</dd><dt>Kaynak</dt><dd>${esc((S.months[l.ym]||{}).source||'')}</dd>`}
-   <dt>Miktar</dt><dd>${nfM.format(l.mwh||0)} MWh${l.unit!=null?` · birim ${money(l.unit,l.cur,1)}`:''}</dd><dt>Tutar</dt><dd>${money(l.amt,l.cur,1)} + KDV ${money(l.kdv,l.cur,1)} = <b>${money(l.total,l.cur,1)}</b></dd><dt>${l.side==='alis'?'Ödenen':'Tahsil edilen'}</dt><dd>${money(l.paid,l.cur,1)} · kalan ${money(l.remaining,l.cur,1)}</dd></dl>`;
+  <dl class="kv"><dt>Yön</dt><dd>${l.src==='yek'?(l.side==='alis'?'Madre öder (gider)':'Madre tahsil eder (gelir)'):l.side==='alis'?'Alış · Madre alıcı (ödeme yapılır)':'Satış · Madre satıcı (tahsilat yapılır)'}</dd><dt>Grup</dt><dd>${esc(l.group)}</dd><dt>Teslim ayı</dt><dd>${moName(l.ym)}${l.days&&l.days<E.monthDays(l.ym).length?` (${l.days} gün)`:''}</dd>${c?`<dt>Sözleşme dönemi</dt><dd>${dfmtY(c.start)} – ${dfmtY(c.end)}</dd><dt>Kapasite</dt><dd>${E.prof(c)?esc(E.profTxt(E.prof(c)))+` <span class="muted">(günde ${nfM.format(E.prof(c).reduce((a,v)=>a+v,0))} MWh)</span>`:nf2.format(c.mw)+' MW'}</dd><dt>Fiyat</dt><dd>${c.kind==='sabit'?money(c.price,c.cur,1)+' / MWh':esc(c.priceText)}</dd><dt>Ödeme koşulu</dt><dd>${esc(c.payText||payTxt(c.pay))}</dd>${c.collateral?`<dt>Teminat</dt><dd>${esc(c.collateral.text||'')}</dd>`:''}${c.protocolDate?`<dt>Anlaşma tarihi</dt><dd>${dfmtY(c.protocolDate)}</dd>`:''}<dt>Durum</dt><dd>${esc(c.status||'İmzalı')}</dd><dt>Kaynak</dt><dd>${esc(c.source||'')}</dd>${c.note?`<dt>Not</dt><dd class="warn">${esc(c.note)}</dd>`:''}`:`<dt>${l.src==='yek'||l.src==='epias'?'Hesap':'Rapordaki açıklama'}</dt><dd>${esc(l.note)}</dd><dt>Kaynak</dt><dd>${esc(l.source||(S.months[l.ym]||{}).source||'')}</dd>`}
+   ${l.src==='yek'?'':`<dt>Miktar</dt><dd>${nfM.format(l.mwh||0)} MWh${l.unit!=null?` · birim ${money(l.unit,l.cur,1)}`:''}</dd>`}<dt>Tutar</dt><dd>${money(l.amt,l.cur,1)} + KDV ${money(l.kdv,l.cur,1)} = <b>${money(l.total,l.cur,1)}</b></dd><dt>${l.side==='alis'?'Ödenen':'Tahsil edilen'}</dt><dd>${money(l.paid,l.cur,1)} · kalan ${money(l.remaining,l.cur,1)}</dd></dl>`;
   if(c&&c.kind!=='sabit'&&c.kind!=='avans'&&l.src==='sozlesme')b+=`<div class="sep">${moName(l.ym)} tutarı</div><div class="fg">${fld('o_amt','Bu ayın tutarı (KDV hariç)',`<input id="o_amt" class="num" inputmode="decimal" value="${l.amt!=null?nf2.format(l.amt):''}" placeholder="PTF/YEKDEM belli olunca girin">`,'full','Fiyat formüle bağlı olduğu için tutar elle girilir. KDV ve vade otomatik hesaplanır.')}</div>`;
   if(l.dues.length)b+=`<div class="sep">Vadeler ve ödemeler</div><div class="scroll" style="max-height:320px"><table class="l mini"><thead><tr><th>Vade</th><th class="t">Kalem</th><th>Tutar</th><th>Gerçekleşen</th><th>Kalan</th></tr></thead><tbody>${l.dues.map(d=>`<tr><td>${dfmt(d.date)}</td><td class="t muted">${esc(d.label)}</td><td>${money(d.amt,l.cur,1)}</td><td>${d.amt==null?'—':`<input class="pin num" inputmode="decimal" data-pay="${esc(l.ym+'|'+l.id+'|'+d.k)}" value="${d.paid?nf2.format(d.paid):''}" placeholder="0,00" ${S.canWrite?'':'disabled'}>`}</td><td>${d.rem==null?'—':money(d.rem,l.cur,1)}</td></tr>`).join('')}</tbody></table></div>`;
   else if(l.prepaid)b+=`<p class="muted">Ön ödemeli sözleşme: bu ay için vade yok.</p>`;
@@ -1986,6 +2061,7 @@ document.addEventListener('click',e=>{
     const id='k'+Date.now().toString(36)+Math.random().toString(36).slice(2,5);const o={date:d,desc:a,cat:$('#k_c').value.trim(),gelir:Math.round(g*100)/100,gider:Math.round(x*100)/100,method:$('#k_m').value,note:$('#k_n').value.trim(),created:new Date().toISOString()};
     S.kayit={...S.kayit,[id]:{...o,id}};sched();W(async()=>{await S.db.doc('kayit/'+id).set(o)}).then(ok=>ok&&toast('Kayıt eklendi'));return}
   const dk=e.target.closest('[data-delk]');if(dk){const id=dk.dataset.delk;if(dk.dataset.sure){const k={...S.kayit};delete k[id];S.kayit=k;sched();W(async()=>{await S.db.doc('kayit/'+id).delete()}).then(ok=>ok&&toast('Kayıt silindi'))}else{dk.dataset.sure='1';dk.textContent='Emin misiniz?';setTimeout(()=>{if(dk.isConnected){dk.dataset.sure='';dk.textContent='Sil'}},3000)}return}
+  if(e.target.closest('[data-odall]')){S.odDay=null;render();return}
   if(e.target.id==='ptf_apply'){applyPTF();return}
   if(e.target.id==='ptf_clear'){S._ptfParsed=null;S._ptfText='';S._ptfPrev='';render();return}
   if(e.target.id==='bulkpast'){const z=$('#bulkzone');z.innerHTML=`<span class="warn">Vadesi bugünden önce olan tüm açık kalemler planlanan tutar kadar ödendi sayılacak.</span><button class="btn sm primary" id="bulkok">Onayla</button><button class="btn sm" id="bulkno">Vazgeç</button>`;return}
@@ -2011,11 +2087,13 @@ document.addEventListener('change',e=>{
   const p=e.target.closest('[data-pay]');if(p){const v=pn(p.value);if(S.editKey===p.dataset.pay)S.editKey=null;savePaid(p.dataset.pay,v||0).then(ok=>ok&&toast('Gerçekleşen tutar kaydedildi'));return}
   if(e.target.id==='sidef'){S.side=e.target.value;render()}
   if(e.target.id==='psidef'){S.pside=e.target.value;render()}
+  if(e.target.id==='odday'){const v=e.target.value;S.odDay=v||null;if(v&&v.slice(0,7)!==S.ym)S.ym=v.slice(0,7);render();window.scrollTo(0,0);return}
   if(e.target.id==='temiss'){S.temIss=e.target.value;render()}
   if(e.target.id==='temold'){S.temOld=e.target.checked;render()}
   if(e.target.id==='hidepaid'){S.hidePaid=e.target.checked;render()}
   const pf=e.target.closest('[data-ptf]');if(pf){const v=pn(pf.value);const cur={...((S.market[S.ym]||{}).ptf||{})};if(v==null)delete cur[pf.dataset.ptf];else cur[pf.dataset.ptf]=v;saveMarket(S.ym,{ptf:cur});return}
   if(e.target.id==='y_t'||e.target.id==='y_g'){const v=pn(e.target.value);saveMarket(S.ym,{[e.target.id==='y_t'?'yekT':'yekG']:v}).then(ok=>ok&&toast('YEKDEM kaydedildi'));return}
+  if(e.target.id==='y_md'){const v=e.target.value||null;if(v&&v.slice(0,7)<=S.ym){toast('Mahsup tarihi teslim ayından sonra olmalı.');return}saveMarket(S.ym,{yekMd:v}).then(ok=>ok&&toast('Mahsup tarihi kaydedildi'));return}
   if(e.target.id==='acilis'){const v=pn(e.target.value);saveMarket(S.ym,{acilisTL:v==null?null:v}).then(ok=>ok&&toast('Ay başı bakiyesi kaydedildi'));return}
   if(e.target.id==='s_rate2'){const v=pn(e.target.value);saveSettings({usdRate:v&&v>0?v:null});return}
   if(e.target.id==='s_rate'){const v=pn(e.target.value);saveSettings({usdRate:v&&v>0?v:null})}
