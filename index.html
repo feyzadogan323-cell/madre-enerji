@@ -886,7 +886,7 @@ const Parse=(()=>{
       const direct=/İLK YAYIMLANAN|İLK YAYINLANAN/.test(allT)||/YEKDEM BİRİM MALİYETİ(Nİ)? FATURALA/.test(allT);
       const p2=v=>new Intl.NumberFormat('tr-TR',{minimumFractionDigits:2,maximumFractionDigits:6}).format(v),fs=`${String(price)}${sg}YEK`,tr=d=>d?d.split('-').reverse().join('.'):'?';
       return {warn,firm,fullName:cp,side:madreSells?'satis':'alis',cur,kind:'formul',price:null,formula:fs,yekMode:direct?'gercek':'tahmin',
-        priceText:`${p2(price)} ${cur==='USD'?'USD':'TL'}/MWh ${sg==='-'?'−':'+'} YEKDEM`,group:t2?'Günlük (TL)':`Vadeli (${cur})`,mw:mw||0,...(hourMw?{hourMw}:{}),start,end,pay,payText:ptext,
+        priceText:`${p2(price)} ${cur==='USD'?'USD':'TL'}/MWh ${sg==='-'?'−':'+'} YEKDEM`,group:t2?'Günlük (TL)':cur==='USD'?'Dolar Vadeli YEK Endeksli':'Vadeli YEK Endeksli (TL)',mw:mw||0,...(hourMw?{hourMw}:{}),start,end,pay,payText:ptext,
         collateral:coll,status:'İmzalı',protocolDate:asDate(g('ANLAŞMA TARİHİ')||kv['TARİH:']||kv['TARİH']),
         note:[`Fiyat ${p2(price)} ${cur==='USD'?'USD':'TL'}/MWh ${sg==='-'?'−':'+'} YEKDEM: enerji faturası ay sonunda ${p2(price)} ${cur==='USD'?'USD':'TL'}/MWh’den kesilir; YEKDEM bedeli (MWh × YEKDEM, TL) ayrı faturalanır. `+(direct?`YEKDEM’i ${sg==='-'?(madreSells?'alıcı':'Madre'):(madreSells?'Madre':'satıcı')} izleyen ayın 15’inde açıklanan (ilk versiyon) YEKDEM ile bir kez faturalar; tahmini fatura ve mahsup yoktur.`:'YEKDEM bedeli tahmini YEKDEM ile faturalanır, gerçekleşen açıklanınca mahsuplaşılır.'),temNote,avNote].filter(Boolean).join(' '),source:'Protokol: '+fileName}}
     const noPrice=price==null&&!/PTF/i.test(priceTxt);
@@ -896,7 +896,7 @@ const Parse=(()=>{
       if(bad)warn.push(`Sözleşme fiyatı (“${String(priceMain).trim()}”) ile ödeme bedeli formülü (“${payFormula.replace(/\s+/g,' ').trim().slice(0,60)}”) farklı; sözleşme fiyatı esas alındı, karşı tarafla teyit edin.`)}
     if(/PTF/i.test(priceTxt)&&!E.toFormula(((priceTxt.match(/PTF[^.;]{0,60}/i)||[''])[0]).trim()))warn.push('Fiyat formülü anlaşılamadı; “Düzenleyerek ekle” ile formülü girin.');
     if(!temRef&&tem&&!noTem(tem)&&coll&&coll.amount==null)warn.push('Teminat metni var ama tutarı okunamadı.');
-    return {warn,firm,fullName:cp,side:madreSells?'satis':'alis',cur,kind:price!=null&&!/PTF/i.test(priceTxt)?'sabit':'formul',price:/PTF/i.test(priceTxt)?null:price,priceText:/PTF/i.test(priceTxt)?((priceTxt.match(/PTF[^.;]{0,60}/i)||['PTF bazlı'])[0].trim()):price!=null?String(price):noPrice?'Fiyat protokolde yok — belli olunca girilecek':priceTxt.slice(0,160),group:t2?'Günlük (TL)':`Vadeli (${cur})`,mw:mw||0,...(hourMw?{hourMw}:{}),
+    return {warn,firm,fullName:cp,side:madreSells?'satis':'alis',cur,kind:price!=null&&!/PTF/i.test(priceTxt)?'sabit':'formul',price:/PTF/i.test(priceTxt)?null:price,priceText:/PTF/i.test(priceTxt)?((priceTxt.match(/PTF[^.;]{0,60}/i)||['PTF bazlı'])[0].trim()):price!=null?String(price):noPrice?'Fiyat protokolde yok — belli olunca girilecek':priceTxt.slice(0,160),group:t2?'Günlük (TL)':/YEK/i.test(priceTxt)?(cur==='USD'?'Dolar Vadeli YEK Endeksli':'Vadeli YEK Endeksli (TL)'):`Vadeli (${cur})`,mw:mw||0,...(hourMw?{hourMw}:{}),
       start,end,pay,payText:ptext,
       formula:/PTF/i.test(priceTxt)?E.toFormula(((priceTxt.match(/PTF[^.;]{0,60}/i)||[''])[0]).trim()):null,
       collateral:coll,status:'İmzalı',protocolDate:asDate(g('ANLAŞMA TARİHİ')||kv['TARİH:']||kv['TARİH']),note:[temNote,avNote].filter(Boolean).join(' '),source:'Protokol: '+fileName};
