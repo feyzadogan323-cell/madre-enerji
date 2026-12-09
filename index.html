@@ -486,7 +486,7 @@ const Engine=(()=>{
   // Bir sözleşmenin belirli bir aydaki satırı
   function contractLine(c,ym,ov,S){
     const days=monthDays(ym),s=c.start>days[0]?c.start:days[0],e=c.end<days[days.length-1]?c.end:days[days.length-1];
-    if(!c.start||!c.end||s>e)return null;
+    if(!c.start||!c.end||s>e)return null;if(c.trackFrom&&ym<c.trackFrom)return null;
     // Aylara göre değişen kapasite (ör. finansal protokollerde Kasım 5 MW, Aralık 7 MW …)
     const HP=prof(c);const MW=HP?HP.reduce((a,v)=>a+v,0)/24:c.mwByMonth&&c.mwByMonth[ym]!=null?+c.mwByMonth[ym]:(c.mw||0);if(c.mwByMonth&&!(MW>0))return null;
     // günlük miktar: sözleşmede rapordan alınmış gün gün MWh varsa o (ör. SUNCORP Kasım 700 / 2.300 MWh), yoksa MW × 24
@@ -495,19 +495,21 @@ const Engine=(()=>{
     if(c.kind==='avans'&&c.avans)return avansLine(c,ym,S,s,e,MW,dv,mwh,nd);
     let amt=null,dayAmt=null,fx=null;if(ov&&ov.amt!=null)amt=ov.amt;else if(c.kind==='sabit'&&c.price!=null)amt=mwh*c.price;
     else{const f=(c.formula&&compile(c.formula)?c.formula:null)||toFormula(c.priceText);const fn=f&&compile(f);
-      if(fn){const mk=(S.market||{})[ym]||{},ptf=mk.ptf||{},pH=mk.ptfH||{},yU=S.yekUse&&S.yekUse[ym]!=null?+S.yekUse[ym]:null,yek=yU!=null?yU:mk.yekT!=null?mk.yekT:mk.yekG,uP=/PTF/.test(f),uY0=/YEK/.test(f);
+      if(fn){const mk=(S.market||{})[ym]||{},PU=c.ptfCur==='USD',ptf=(PU?mk.ptfU:mk.ptf)||{},pH=(PU?mk.ptfUH:mk.ptfH)||{},yU=S.yekUse&&S.yekUse[ym]!=null?+S.yekUse[ym]:null,yTc=mk.yekTc&&mk.yekTc[c.id]!=null?+mk.yekTc[c.id]:null,yek=yU!=null?yU:yTc!=null?yTc:mk.yekT!=null?mk.yekT:mk.yekG,uP=/PTF/.test(f),uY0=/YEK/.test(f);
         // YEKDEM’in birim fiyattaki katsayısı. PTF içermeyen ve katsayısı ±1 olan formüllerde (ör. “3723 − YEKDEM”) enerji faturası sabit kısımdan kesilir, YEKDEM ayrı faturalanır.
-        const aY=uY0?fn(1000,1)-fn(1000,0):0,sep=uY0&&!uP&&Math.abs(Math.abs(aY)-1)<1e-9,uY=uY0&&!sep,fnE=sep?((p,y)=>fn(p,0)):fn;dayAmt={};let miss=0,sum=0,ps=0,pn=0;
+        const aY=uY0?fn(1000,1)-fn(1000,0):0,sep=uY0&&(!uP||!!c.avgMode)&&Math.abs(Math.abs(aY)-1)<1e-9,uY=uY0&&!sep,fnE=sep?((p,y)=>fn(p,0)):fn;dayAmt={};let miss=0,sum=0,ps=0,pn=0;
         for(let d=s;d<=e;d=addDays(d,1)){const pv=ptf[d.slice(8)];if((uP&&pv==null)||(uY&&yek==null)){miss++;dayAmt[d]=null;continue}
           // saatlik profilde PTF’ye bağlı fiyat: her saat kendi miktarı × o saatin PTF’siyle (saatlik PTF yoksa günlük ortalama)
-          const hh=pH[d.slice(8)];if(HP&&uP&&!(dM&&dM[d.slice(8)]!=null)&&Array.isArray(hh)&&hh.length===24){let t=0;for(let h=0;h<24;h++)t+=HP[h]*fnE(+hh[h]||0,yek||0);dayAmt[d]=t;sum+=t;ps+=t/(dv(d)||1);pn++;continue}
+          // gün için saatlik miktar: miktar değişikliğinden gelen gün gün saatlik dağılım, yoksa sözleşmenin saatlik profili
+          const hh=pH[d.slice(8)],dH=c.dayHour&&c.dayHour[ym]&&c.dayHour[ym][d.slice(8)],qv=Array.isArray(dH)&&dH.length===24?dH:(HP&&!(dM&&dM[d.slice(8)]!=null)?HP:null);
+          if(qv&&uP&&Array.isArray(hh)&&hh.length===24){let t=0;for(let h=0;h<24;h++)t+=(+qv[h]||0)*fnE(+hh[h]||0,yek||0);dayAmt[d]=t;sum+=t;ps+=t/(dv(d)||1);pn++;continue}
           const pr=fnE(pv||0,yek||0);dayAmt[d]=dv(d)*pr;sum+=dayAmt[d];ps+=pr;pn++}
         // tahmin yok: PTF’si eksik günler hesaba katılmaz, tutar yalnız kayıtlı PTF günlerinden (kısmi) — PTF girildikçe tamamlanır
         let est=false,part=false;if(!miss)amt=sum;else if(pn>0){amt=sum;est=true;part=true}
         // Finansal: (sözleşme fiyatı − aylık ortalama PTF) × aylık MWh — ortalama, ayın sözleşme süresine giren günlerinden (ör. Kasım 6–30)
         let avgPtf=null;if(c.avgMode&&uP&&!(uY&&yek==null)){const pd=days.filter(d=>d>=s&&d<=e),pv=pd.map(d=>ptf[d.slice(8)]).filter(x=>x!=null&&isFinite(+x)).map(Number);
           dayAmt={};if(pv.length){avgPtf=pv.reduce((a,x)=>a+x,0)/pv.length;const pr=fnE(avgPtf,yek||0);miss=pd.length-pv.length;amt=(miss>0?pd.filter(d=>ptf[d.slice(8)]!=null&&isFinite(+ptf[d.slice(8)])).reduce((a,d)=>a+dv(d),0):mwh)*pr;ps=pr;pn=1;est=miss>0;part=miss>0}else{amt=null;miss=pd.length;pn=0}}
-        fx={est,part,avgPtf,formula:f,miss,needY:uY&&yek==null,needP:uP&&miss>0,yekSrc:uY?(yU!=null?'gerçekleşen':mk.yekT!=null?'tahmini':mk.yekG!=null?'gerçekleşen':null):null,yek:uY?yek:null,yekSep:sep,yekA:aY,yekUsed:uY0,avgPrice:pn?ps/pn:null}}}
+        fx={est,part,avgPtf,formula:f,miss,needY:uY&&yek==null,needP:uP&&miss>0,yekSrc:uY?(yU!=null?'gerçekleşen':yTc!=null?'sözleşmeye özel tahmini':mk.yekT!=null?'tahmini':mk.yekG!=null?'gerçekleşen':null):null,yek:uY?yek:null,yekSep:sep,yekA:aY,yekUsed:uY0,avgPrice:pn?ps/pn:null}}}
     const kdv=amt==null?null:amt*K,p=c.pay||{t:'S',day:20},nx=addMonths(ym,1);
     const dues=[];
     if(p.t==='LBD'){dues.push({k:'t',date:lastBiz(ym,hol),label:'Tutar (KDV hariç) · ay sonu',amt});dues.push({k:'kdv',date:nextBiz(nx+'-'+pad(p.kdvDay||20),hol),label:'KDV',amt:kdv})}
@@ -529,7 +531,8 @@ const Engine=(()=>{
   function avansLine(c,ym,S,s,e,MW,dv,mwh,nd){
     const A=c.avans,hol=S.hol,K=S.kdv,mk=(S.market||{})[ym]||{},ptf=mk.ptf||{},pH=mk.ptfH||{},r=+A.rate||0,deb={},rowsD=[],rowsC=[];let edb=0,miss=0,kM=0;
     for(let d=s;d<=e;d=addDays(d,1)){const dd=d.slice(8),h=pH[dd],hk=h?Object.keys(h).filter(k=>/^\d+$/.test(k)&&h[k]!=null&&isFinite(+h[k])):[];let v=null;
-      if(hk.length>=23)v=hk.reduce((a,k)=>a+(+h[k]),0)*dv(d)/24;else if(ptf[dd]!=null&&isFinite(+ptf[dd]))v=dv(d)*(+ptf[dd]);
+      const dH=c.dayHour&&c.dayHour[ym]&&c.dayHour[ym][dd];
+      if(Array.isArray(dH)&&dH.length===24&&hk.length===24)v=dH.reduce((a,q,i)=>a+(+q||0)*(+h[i]||0),0);else if(hk.length>=23)v=hk.reduce((a,k)=>a+(+h[k]),0)*dv(d)/24;else if(ptf[dd]!=null&&isFinite(+ptf[dd]))v=dv(d)*(+ptf[dd]);
       const pd=A.vade==='excel'?(()=>{const w=dow(d);return addDays(d,w===4||w===5?4:w===6?3:2)})():epias(d,hol);
       rowsD.push({d,pd,ptf:v==null?null:v/(dv(d)||1),mwh:dv(d),edb:v});
       if(v==null){miss++;continue}edb+=v;kM+=dv(d);deb[pd]=(deb[pd]||0)+v}
@@ -537,13 +540,15 @@ const Engine=(()=>{
     let bal=0,disc=0;const t0=pp.map(x=>x.date).sort()[0];
     // iskonto: ilk avans gününün ertesinden mahsup gününe kadar (discIncl: mahsup günü dahil — Ek-2a dosyası), her gün önceki günün kalan bakiyesi × oran / 360
     if(t0&&st)for(let t=t0;A.discIncl?t<=st:t<st;t=addDays(t,1)){const dd=t>t0?bal*r/360:0;disc+=dd;const pin=pp.filter(x=>x.date===t).reduce((a,x)=>a+x.amt,0);bal+=pin-(deb[t]||0);rowsC.push({t,pp:pin,edb:deb[t]||0,disc:dd,bal})}
-    const amt=edb-disc,kdv=amt*K,ms=amt-ppb+(A.kdvNet?kdv:0),part=miss>0,tag=part?` · kısmi (${nd-miss}/${nd} gün PTF)`:'';
+    // VDBV: KDV, normal vadesinden (izleyen ayın 20’si) önce mahsupta ödeniyorsa KDV × oran / 360 × erken gün sayısı faturadan düşülür (Primus Ek-2a)
+    const vdDays=A.kdvNet&&A.kdvDiscUntil&&st&&A.kdvDiscUntil>st?diffDays(A.kdvDiscUntil,st):0,vdK=vdDays?(edb-disc)*K*r*vdDays/360:0;
+    const amt=edb-disc-vdK,kdv=amt*K,ms=amt-ppb+(A.kdvNet?kdv:0),part=miss>0,tag=part?` · kısmi (${nd-miss}/${nd} gün PTF)`:'';
     // avans “Elle kayıt” olarak zaten girildiyse (rec) nakit akışına ikinci kez girmez; sözleşme satırında tahsil edilmiş sayılır
     const dues=pp.map((x,i)=>({k:'pp'+(i||''),date:x.date,label:'Ön ödeme (avans, KDV hariç)'+(x.rec?' · elle kayıtlarda':''),amt:x.amt,recorded:!!x.rec}));
     // kalan avans iadesi ters yönlü nakit akışıdır (Madre öder): pozitif tutar + out işareti
     if(st)dues.push({k:'ms',date:nextBiz(st,hol),label:(ms>=0?'Mahsup · avansı aşan enerji bedeli (tahsil)':'Mahsup · kalan avans iadesi ('+c.firm+'’a ödenecek)')+(A.kdvNet?' · KDV dahil':' · KDV hariç')+tag,amt:Math.abs(ms),out:ms<0});
     if(!A.kdvNet)dues.push({k:'kdv',date:nextBiz(A.kdvDate||st,hol),label:'KDV'+tag,amt:kdv});
-    const fx={est:part,part,miss,formula:'AF',avgPtf:null,avans:{edb,disc,ppb,ms,rate:r,kM,bal,days:rowsD,cal:rowsC,settle:st,kdvDate:A.kdvDate||st,kdvNet:!!A.kdvNet,incl:!!A.discIncl}};
+    const fx={est:part,part,miss,formula:'AF',avgPtf:null,avans:{edb,disc,vdK,vdDays,kdvDiscUntil:A.kdvDiscUntil||null,ppb,ms,rate:r,kM,bal,days:rowsD,cal:rowsC,settle:st,kdvDate:A.kdvDate||st,kdvNet:!!A.kdvNet,incl:!!A.discIncl}};
     return {key:ym+'|'+c.id,ym,id:c.id,src:'sozlesme',c,side:c.side,firm:c.firm,group:c.group||'',cur:c.cur,mw:MW,mwh,unit:kM?amt/kM:null,amt,kdv,total:amt+kdv,note:c.payText||'',dues,pending:false,est:part,days:nd,prepaid:true,fx};
   }
   return {prof,profTxt,profParse,pad,parse,fmt,addDays,diffDays,monthDays,addMonths,dow,isBiz,nextBiz,lastBiz,epias,contractLine,toFormula,compile};
@@ -728,6 +733,7 @@ const Parse=(()=>{
     const cnt={},used=new Set(),paid={},warn=[];
     const hb=hourBlocks(hs?book.sheets[hs]:null,y,m);
     const hp=hb.find(b=>/^PTF FİYATLARI.*TL/.test(b.title));const hourPtf={};if(hp)Object.entries(hp.h).forEach(([dd,hv])=>{if(hv.filter(v=>v!=null).length===24)hourPtf[dd]=hv});
+    const hpU=hb.find(b=>/^PTF FİYATLARI.*(USD|\$)/.test(b.title));const hourPtfU={};if(hpU)Object.entries(hpU.h).forEach(([dd,hv])=>{if(hv.filter(v=>v!=null).length===24&&hv.some(v=>Math.abs(+v||0)>0.0001))hourPtfU[dd]=hv});
     const pAvg=(()=>{const v=Object.values(hourPtf).map(h=>h.reduce((a,b)=>a+b,0)/24);return v.length?v.reduce((a,b)=>a+b,0)/v.length:null})();
     /* Tutar kontrolü: birim fiyat (tutar ÷ MWh) olağan aralıkta mı? Raporda günlük satırların tutar yerine birim fiyat
        içerdiği (toplamın fiyatların toplamı olduğu) durumda, ikili anlaşma listesindeki gün gün MWh × birim fiyat ile düzeltilir. */
@@ -789,7 +795,7 @@ const Parse=(()=>{
     const listExtra=[];Object.keys(daily).forEach(k=>{const [sd,kn]=k.split('|');if(/^ENERJİ PİYASALARI|^EPİAŞ/.test(kn))return;daily[k].forEach((vals,j)=>{if(usedV.has(k+'#'+j))return;const t=vals.reduce((a,x)=>a+(+x[2]||0),0);if(!(t>0))return;
       const o={};vals.forEach(x=>{o[x[0].slice(8)]=+x[2]||0});listExtra.push({side:sd,firm:kn.split(' ')[0],fullName:kn,mwh:t,listMwh:o})})});
     listExtra.forEach(x=>warn.push(`${x.firm} (${x.side==='alis'?'alış':'satış'}): ikili anlaşma listesinde ${nfx(x.mwh)} MWh var ama genel toplamda satırı yok; kesinleşmemiş sayıldı, ödemelere ve EPİAŞ dengesine eklenmedi`));
-    return {lines,paid,warn,hourPtf,listExtra};
+    return {lines,paid,warn,hourPtf,hourPtfU,listExtra};
   }
   // EFET Ek-2a protokolü
   /* Ek-2a hesaplama Excel’i (Teslim Edilen Bakiye / Toplam Bakiye Günlük sayfaları): sözleşme değil; protokolle karşılaştırmak için ön ödeme ve iskonto oranı okunur */
@@ -1072,9 +1078,9 @@ function yekContractFor(l,ym){
 let yekBusy=false;
 function applyYekdem(r,ym){
   r.yek=[];if(yekBusy)return;yekBusy=true;
-  try{const F=yekFrom(),mk=S.market[ym]||{},yT=mk.yekT!=null?+mk.yekT:null,yG=mk.yekG!=null?+mk.yekG:null,K=S.settings.kdv??0.2,md=mk.yekMd||yekMdDefault(ym),C=ctx();
+  try{const F=yekFrom(),mk=S.market[ym]||{},yT0=mk.yekT!=null?+mk.yekT:null,yG=mk.yekG!=null?+mk.yekG:null,K=S.settings.kdv??0.2,md=mk.yekMd||yekMdDefault(ym),C=ctx();
     const src=r.lines.filter(l=>l.src==='rapor'||l.src==='sozlesme');
-    src.forEach(l=>{const m=yekContractFor(l,ym);if(!m||!m.L.fx||!m.L.fx.yekUsed)return;const fx=m.L.fx,sep=!!fx.yekSep,aY=fx.yekA||0,mwh=l.mwh||0,madreSeller=l.side==='satis';
+    src.forEach(l=>{const m=yekContractFor(l,ym);if(!m||!m.L.fx||!m.L.fx.yekUsed)return;const yT=m.c&&mk.yekTc&&mk.yekTc[m.c.id]!=null?+mk.yekTc[m.c.id]:yT0;const fx=m.L.fx,sep=!!fx.yekSep,aY=fx.yekA||0,mwh=l.mwh||0,madreSeller=l.side==='satis';
       const it={key:l.key,id:l.id,firm:l.firm,side:l.side,cur:l.cur||'TL',mwh,sep,aY,c:m.c,yT,yG,md,formula:fx.formula,invT:null,invG:null,delta:null,why:''};
       if(sep){if(yT!=null)it.invT=mwh*Math.abs(aY)*yT;if(yG!=null)it.invG=mwh*Math.abs(aY)*yG;if(yT!=null&&yG!=null)it.delta=mwh*aY*(yG-yT)}
       else{it.invT=l.amt!=null?l.amt:null;
@@ -1103,8 +1109,15 @@ function applyYekdem(r,ym){
           source:'Sistem hesabı · gerçekleşen YEKDEM',note:`${moName(ym)} ${sep?'YEKDEM bedeli':'faturası'} tahmini YEKDEM (${nf2.format(yT??0)} TL/MWh) ile ${sep?'':'kesildi; '}gerçekleşen YEKDEM ${nf2.format(yG)} TL/MWh ile yeniden hesaplandı. Fark ${nf2.format(a)} TL + KDV: ${kind} ${iss} tarafından düzenlenir, ${payer} öder.`,calcNote:'Gerçekleşen YEKDEM ile mahsup'})}
       r.yek.push(it)})}
   finally{yekBusy=false}}
+/* Önceden tahsil edilen / ödenen avans (Ödemeler’deki planlanan kalem, forLine = “ay|sözleşme”) teslim ayının faturasından mahsup edilir:
+   fatura (KDV dahil) − avans > 0 ise kalan tahsil/ödeme, < 0 ise fazla avans karşı tarafa iade edilir (ters yönlü vade). */
+function applyPlanAvans(lines,ym){Object.values(S.plan||{}).filter(p=>p&&p.forLine&&String(p.forLine).startsWith(ym+'|')&&p.amt!=null).forEach(p=>{
+  const l=lines.find(x=>x.key===p.forLine||(x.c&&ym+'|'+x.c.id===p.forLine));if(!l||l.total==null)return;const i=(l.dues||[]).findIndex(d=>d.k==='tk'||d.k==='t');if(i<0)return;
+  const av=+p.amt,net=l.total-av,d0=l.dues[i],kt=(d0.label.match(/ · kısmi \([^)]*\)/)||[''])[0],madreIn=l.side==='satis';l.avansRef={pid:p.id,amt:av,date:p.date,net};l.dues=l.dues.slice();
+  const who=madreIn?(net<0?`Madre ${l.firm} firmasına iade eder`:`${l.firm} kalanı öder`):(net<0?`${l.firm} Madre’ye iade eder`:'Madre kalanı öder');
+  l.dues[i]={...d0,amt:Math.abs(net),out:net<0,label:`Avans mahsubu · fatura ${nf2.format(l.total)} (KDV dahil) − ${dfmtY(p.date)} avansı ${nf2.format(av)} · ${who}${kt}`}})}
 function monthModel(ym){
-  const r=linesFor(ym),dov=(S.months[ym]||{}).dueOv||{};applyAdj(r.lines,ym);epiasCalcLine(r,ym);applyYekdem(r,ym);applyEpiasKdv(r.lines,ym,dov);
+  const r=linesFor(ym),dov=(S.months[ym]||{}).dueOv||{};applyAdj(r.lines,ym);epiasCalcLine(r,ym);applyYekdem(r,ym);applyEpiasKdv(r.lines,ym,dov);applyPlanAvans(r.lines,ym);
   if(r.src==='rapor')r.lines.forEach(l=>{if(l.src==='rapor'){l.dues=l.dues.map(d=>({...d}));
     {const ptf=(S.market[ym]||{}).ptf||{},g=l.dues.filter(d=>d.est);if(g.length>1&&g.every(d=>ptf[d.k.slice(1)]>0)){const tot=g.reduce((a,d)=>a+ptf[d.k.slice(1)],0),sum=g.reduce((a,d)=>a+(d.amt||0),0);let acc=0;g.forEach((d,i)=>{d.amt=i<g.length-1?sum*ptf[d.k.slice(1)]/tot:sum-acc;acc+=d.amt})}}
     extendDaily(l,ym)}});
@@ -1558,7 +1571,7 @@ function applyAdj(lines,ym){const A=adjFor(ym);if(!A.length)return;const days=E.
     const hm={};days.forEach((d,i)=>{if(per[i])hm[d.slice(8)]=per[i]});
     const info={list:my,dMwh,clamp};
     if(l.src==='sozlesme'&&l.c){const c=l.c,dm={};days.forEach((d,i)=>{if(per[i])dm[d.slice(8)]=dayN[i]});
-      const nl=E.contractLine({...c,dayMwh:{...(c.dayMwh||{}),[ym]:dm}},ym,ov[c.id],C);if(nl){nl.extra=l.extra;nl.repl=l.repl;nl.hourMwh=hm;nl.adj=info;lines[li]=nl}return}
+      const nl=E.contractLine({...c,dayMwh:{...(c.dayMwh||{}),[ym]:dm},dayHour:{...(c.dayHour||{}),[ym]:hm}},ym,ov[c.id],C);if(nl){nl.extra=l.extra;nl.repl=l.repl;nl.hourMwh=hm;nl.adj=info;lines[li]=nl}return}
     if(l.daily||l.dues.some(d=>d.k[0]==='g')){ // günlük ödemeli: gün gün; raporun kapsadığı günlere birim fiyatla fark, kalan günler PTF girildikçe
       const K=l.amt?(l.kdv||0)/l.amt:C.kdv;let dA=0;l.dues=l.dues.map(d=>{if(d.k[0]!=='g'||d.amt==null)return d;const i=days.findIndex(x=>x.slice(8)===d.k.slice(1));if(i<0||Math.abs(dayN[i]-dayB[i])<1e-9||!(dayB[i]>0))return d;const x=d.amt*(dayN[i]/dayB[i])-d.amt;dA+=x;return {...d,amt:d.amt+x}});
       if(l.dayMwh){const o={...l.dayMwh};days.forEach((d,i)=>{if(per[i])o[d.slice(8)]=dayN[i]});l.dayMwh=o}
@@ -1687,6 +1700,9 @@ function vPiyasa(){
     <div class="fld"><label for="y_g">Gerçekleşen YEKDEM · açıklanma ${'15.'+E.addMonths(M,1).split('-').reverse().join('.')}</label><input id="y_g" class="num" inputmode="decimal" value="${mk.yekG!=null?nf2.format(mk.yekG):''}" placeholder="açıklanınca girin" style="width:190px"${dis}></div>
     <div class="fld"><label for="y_md">Mahsup ödeme tarihi</label><input id="y_md" type="date" value="${esc(md)}" style="width:170px"${dis}></div>
     <div style="padding-bottom:6px;font-size:13px">${mk.yekT!=null?`Ay sonu faturaları <b>tahmini ${nf2.format(mk.yekT)}</b> ile${mk.yekG!=null?` · mahsup <b>gerçekleşen ${nf2.format(mk.yekG)}</b> ile (fark ${nf2.format(mk.yekG-mk.yekT)} TL/MWh)`:' · gerçekleşen girilince mahsup hesaplanır'}`:mk.yekG!=null?`<span class="warn">Tahmini YEKDEM girilmedi: faturalar gerçekleşen ${nf2.format(mk.yekG)} ile hesaplanıyor, mahsup çıkmaz.</span>`:'<span class="warn">YEKDEM girilmedi; YEKDEM’e bağlı tutarlar hesaplanamıyor.</span>'}</div></div>
+    ${(()=>{const d0=M+'-01',d1=E.monthDays(M).slice(-1)[0],L=Object.values(S.contracts).filter(c=>{const f=c.formula||E.toFormula(c.priceText)||'';return c.id&&/YEK/.test(f)&&/PTF/.test(f)&&!c.avgMode&&c.start<=d1&&c.end>=d0&&(!c.trackFrom||M>=c.trackFrom)}).sort((a,b)=>(a.firm+a.id).localeCompare(b.firm+b.id));
+      if(!L.length)return '';const yc=mk.yekTc||{};
+      return `<div class="bar" style="border-top:1px solid var(--line);align-items:flex-end;flex-wrap:wrap"><div style="width:100%;font-size:12.5px" class="muted">Sözleşmeye özel tahmini YEKDEM · boş bırakılırsa yukarıdaki tahmini YEKDEM kullanılır</div>${L.map(c=>`<div class="fld"><label for="yc_${esc(c.id)}">${esc(c.firm)} · <code>${esc(c.formula||E.toFormula(c.priceText)||'')}</code></label><input id="yc_${esc(c.id)}" data-yekc="${esc(c.id)}" class="num" inputmode="decimal" value="${yc[c.id]!=null?nf2.format(yc[c.id]):''}" placeholder="${mk.yekT!=null?'genel '+nf2.format(mk.yekT):'0,00'}" style="width:190px"${dis}></div>`).join('')}</div>`})()}
     <div class="bar muted" style="font-size:12px;border-top:1px solid var(--line);display:block;line-height:1.55">Ay sonu faturası <b>tahmini</b> YEKDEM’le kesilir. Gerçekleşen YEKDEM izleyen ayın 15’inde açıklanınca aynı fatura gerçekleşen YEKDEM’le yeniden hesaplanır, fark mahsup tarihinde ödenir. Faturayı <b>parayı alan taraf</b> düzenler: tutar artıyorsa ilk faturayı kesen taraf <b>fark faturası</b>, azalıyorsa faturayı almış taraf <b>iade faturası</b> keser. Tahmini alanına faturada gerçekten kullanılan değeri yazın.</div></section>`;
   {const mm=monthModel(M),Y=mm.yek||[];
    if(Y.length){const K=S.settings.kdv??0.2,k=v=>v==null?null:v*(1+K);let inS=0,outS=0;
@@ -1704,7 +1720,7 @@ function vPiyasa(){
   const fl=formulaLines(M);
   if(fl.length)h+=`<section class="card"><h2>${moName(M)} · PTF / YEKDEM’e bağlı sözleşmeler <span class="n">${fl.length} sözleşme</span></h2><div class="scroll"><table class="l"><thead><tr><th>Firma</th><th class="t">Yön</th><th>MW</th><th class="t">Formül</th><th>Ort. birim fiyat</th><th>MWh</th><th>Tutar (KDV hariç)</th><th class="t">Durum</th></tr></thead><tbody>${fl.map(l=>{const f=l.fx;const st=!f?'<span class="pill warn">Formül tanımsız · sözleşmeyi düzenleyin</span>':l.amt!=null&&f&&f.est?`<span class="pill warn">Tahmini · ${f.miss} gün PTF eksik</span>`:l.amt!=null?(f.yekSep?'<span class="pill pos">Hesaplandı · YEKDEM ayrı faturalanır</span>':f.yekSrc?`<span class="pill pos">Hesaplandı · ${f.yekSrc} YEKDEM</span>`:'<span class="pill pos">Hesaplandı</span>'):f.needY?'<span class="pill warn">YEKDEM bekleniyor</span>':`<span class="pill warn">PTF eksik · ${f.miss} gün</span>`;
      return `<tr class="row" data-c="${esc(l.c.id)}"><td>${esc(l.firm)}</td><td class="t">${sidePill(l.side).replace('Ödeme','Alış').replace('Tahsilat','Satış')}</td><td>${nf2.format(l.mw||0)}</td><td class="t"><code>${esc(f?f.formula:(l.c.priceText||''))}</code></td><td>${f&&f.avgPrice!=null?money(f.avgPrice,l.cur,1):'—'}</td><td>${nfM.format(l.mwh)}</td><td>${money(l.amt,l.cur)}</td><td class="t">${st}</td></tr>`}).join('')}</tbody></table></div></section>`;
-  h+=`<section class="card"><h2>Günlük PTF · ${moName(M)} <span class="n">TL/MWh · ${vals.length}/${days.length} gün girildi · ${Object.keys(mk.ptfH||{}).length} gün saatlik${avg!=null?` · ay ortalaması ${nf2.format(avg)}`:''}</span></h2>
+  h+=`<section class="card"><h2>Günlük PTF · ${moName(M)} <span class="n">TL/MWh · ${vals.length}/${days.length} gün girildi · ${Object.keys(mk.ptfH||{}).length} gün saatlik${avg!=null?` · ay ortalaması ${nf2.format(avg)}`:''}${(()=>{const u=Object.values(mk.ptfU||{}).filter(x=>x!=null&&isFinite(+x)).map(Number);return u.length?` · USD PTF ${u.length} gün, ortalama $${nf2.format(u.reduce((a,b)=>a+b,0)/u.length)}`:''})()}</span></h2>
    ${S.canWrite?`<div class="pastebox2"><div class="fld"><label for="ptf_paste">EPİAŞ’tan ya da Excel’den kopyalayıp yapıştırın</label><textarea id="ptf_paste" rows="4" placeholder="01.11.2026&#9;2.445,85&#10;02.11.2026&#9;2.185,16&#10;… saatlik veri de olur: 01.11.2026 00:00&#9;2.129,00">${esc(S._ptfText||'')}</textarea><div class="hint" id="ptf_prev">${S._ptfPrev||'Tarihli ya da tarihsiz satırlar olabilir. Tarih ve saat sütunlu saatlik veri yapıştırırsanız saatlik fiyatlar da saklanır; EPİAŞ gibi saatlik profilli günlük ödemeler bunlarla doğru hesaplanır.'}</div></div>
      <div class="fld"><label for="ptf_file">ya da PTF Excel dosyası yükleyin</label><input type="file" id="ptf_file" accept=".xlsx"><div class="hint">“PTF” başlıklı sütun ve tarih sütunu olan bir sayfa yeterli. Birden fazla ay varsa her ay kendi yerine yazılır.</div></div>
      <div style="grid-column:1/-1;display:flex;gap:8px"><button class="btn primary sm" id="ptf_apply"${S._ptfParsed?'':' disabled'}>Uygula</button>${S._ptfParsed?'<button class="btn sm" id="ptf_clear">Temizle</button>':''}</div></div>`:''}
@@ -1734,15 +1750,17 @@ function withHours(out,hh){const H={};Object.entries(hh).forEach(([d,a])=>{if(a.
   Object.defineProperty(out,'_h',{value:H,enumerable:false});return out}
 function group(acc,cnt){const out={};Object.keys(acc).forEach(d=>{const ym=d.slice(0,7);(out[ym]=out[ym]||{})[d.slice(8)]=acc[d]/cnt[d]});return out}
 function parsePTFBook(book){
-  const acc={},cnt={},hh={};
+  const acc={},cnt={},hh={},uh={};
   book.order.forEach(n=>{const rows=book.sheets[n];const hi=rows.findIndex((r,i)=>i<40&&r.some(v=>typeof v==='string'&&/PTF/i.test(v)));if(hi<0)return;
-    const pc=rows[hi].findIndex(v=>typeof v==='string'&&/PTF/i.test(v));
+    const pc=rows[hi].findIndex(v=>typeof v==='string'&&/PTF/i.test(v)&&!/USD|EUR|\$|€/i.test(v)),uc=rows[hi].findIndex(v=>typeof v==='string'&&/PTF/i.test(v)&&/USD|\$/i.test(v));if(pc<0)return;
     let dc=-1;for(let i=hi+1;i<Math.min(rows.length,hi+6)&&dc<0;i++)dc=rows[i].findIndex(v=>v&&(v.date||(typeof v==='string'&&/^\d{1,2}[./]\d{1,2}[./]\d{4}/.test(v))));
     if(dc<0)return;
     for(let i=hi+1;i<rows.length;i++){const r=rows[i];let d=r[dc];if(!d)continue;if(d.date)d=d.date;else{const m=String(d).match(/^(\d{1,2})[./](\d{1,2})[./](\d{4})/);if(!m)continue;d=`${m[3]}-${pad(+m[2])}-${pad(+m[1])}`}
+      if(uc>=0){const u=typeof r[uc]==='number'?r[uc]:pn(r[uc]);if(u!=null)(uh[d]=uh[d]||[]).push(u)}
       const v=typeof r[pc]==='number'?r[pc]:pn(r[pc]);if(v==null)continue;acc[d]=(acc[d]||0)+v;cnt[d]=(cnt[d]||0)+1;(hh[d]=hh[d]||[]).push(v)}});
   Object.keys(acc).forEach(d=>{if(Math.abs(acc[d])<0.005){delete acc[d];delete cnt[d]}}); // verisi olmayan (0) günler
-  return withHours(group(acc,cnt),hh);
+  const out=withHours(group(acc,cnt),hh),U={};Object.entries(uh).forEach(([d,a])=>{if(a.length===24&&a.some(x=>Math.abs(x)>0.0001)){(U[d.slice(0,7)]=U[d.slice(0,7)]||{})[d.slice(8)]=a.slice()}});
+  Object.defineProperty(out,'_u',{value:U,enumerable:false});return out;
 }
 function ptfPreview(res){const yms=Object.keys(res).sort();if(!yms.length)return 'Fiyat okunamadı. Her satırda tarih ve fiyat olmalı.';return yms.map(ym=>{const v=Object.values(res[ym]),nh=Object.keys((res._h||{})[ym]||{}).length;return `${moName(ym)}: ${v.length} gün, ortalama ${nf2.format(v.reduce((a,b)=>a+b,0)/v.length)}${nh?` · ${nh} gün saatlik`:''}`}).join(' · ')+'. Uygulamak için “Uygula”ya basın.'}
 function bindPiyasa(){
@@ -1751,7 +1769,8 @@ function bindPiyasa(){
 }
 async function applyPTF(){
   const r=S._ptfParsed;if(!r)return;let n=0;
-  for(const [ym,map] of Object.entries(r)){const mk=S.market[ym]||{},cur=mk.ptf||{},hh=(r._h||{})[ym];const patch={ptf:{...cur,...map}};if(hh&&Object.keys(hh).length)patch.ptfH={...(mk.ptfH||{}),...hh};const ok=await saveMarket(ym,patch);if(!ok)break;n+=Object.keys(map).length}
+  for(const [ym,map] of Object.entries(r)){const mk=S.market[ym]||{},cur=mk.ptf||{},hh=(r._h||{})[ym],uu=(r._u||{})[ym];const patch={ptf:{...cur,...map}};if(hh&&Object.keys(hh).length)patch.ptfH={...(mk.ptfH||{}),...hh};
+    if(uu&&Object.keys(uu).length){patch.ptfUH={...(mk.ptfUH||{}),...uu};const pu={...(mk.ptfU||{})};Object.entries(uu).forEach(([dd,a])=>{pu[dd]=a.reduce((x,y)=>x+y,0)/24});patch.ptfU=pu}const ok=await saveMarket(ym,patch);if(!ok)break;n+=Object.keys(map).length}
   S._ptfParsed=null;S._ptfText='';S._ptfPrev=n?`${n} günün PTF’si kaydedildi.`:'';render();if(n)toast(`${n} gün PTF kaydedildi`);
 }
 /* ---- yükleme ve ayarlar ---- */
@@ -1843,6 +1862,8 @@ async function applyReport(){
   // rapordaki saatlik PTF’leri (günlük ortalamalarıyla birlikte) piyasa verisine ekle; elle girilmiş günlere dokunma
   if(ok&&res.hourPtf&&Object.keys(res.hourPtf).length){const mk=S.market[ym]||{},H={...res.hourPtf,...(mk.ptfH||{})},P={...(mk.ptf||{})};
     Object.entries(res.hourPtf).forEach(([dd,hv])=>{if(P[dd]==null)P[dd]=hv.reduce((a,v)=>a+v,0)/24});await saveMarket(ym,{ptfH:H,ptf:P})}
+  if(ok&&res.hourPtfU&&Object.keys(res.hourPtfU).length){const mk=S.market[ym]||{},H={...res.hourPtfU,...(mk.ptfUH||{})},P={...(mk.ptfU||{})};
+    Object.entries(res.hourPtfU).forEach(([dd,hv])=>{if(P[dd]==null)P[dd]=hv.reduce((a,v)=>a+v,0)/24});await saveMarket(ym,{ptfUH:H,ptfU:P})}
   if(ok){toast(`${moName(ym)} rapordan güncellendi`);S.upl.rep=null;S.ym=ym;ls.set('mo',ym);S.tab='sozlesme';render()}
 }
 /* ---------- ödeme kaydı ---------- */
@@ -1922,7 +1943,7 @@ function avansDetail(l){
   const a=l.fx.avans,cur=l.cur,m=v=>money(v,cur),pr='%'+nf2.format(a.rate*100);
   const ms=a.ms,v=(String(l.firm).toLocaleLowerCase('tr').match(/[aeıioöuü](?=[^aeıioöuü]*$)/)||['a'])[0],ön='eiöü'.includes(v),msTxt=ms<0?`${esc(l.firm)}’${ön?'e':'a'} iade (Madre öder)`:`${esc(l.firm)}’${ön?'den':'dan'} tahsil (Madre alır)`;
   let h=`<div class="sep">Ön ödeme hesabı (Ek-2a) ${l.fx.part?`<span class="pill warn">kısmi · ${l.days-l.fx.miss}/${l.days} gün PTF</span>`:'<span class="pill pos">tüm günlerin PTF’si var</span>'}</div>
-   <dl class="kv"><dt>Teslim hacmi</dt><dd>${nfM.format(a.kM)} MWh${l.fx.part?` <span class="muted">(PTF’si açıklanan günler)</span>`:''}</dd><dt>Teslim bedeli (EDB)</dt><dd>${m(a.edb)}</dd><dt>İskonto (EDBV)</dt><dd>− ${m(a.disc)}</dd><dt>İkili anlaşma bedeli</dt><dd><b>${m(l.amt)}</b> <span class="muted">KDV hariç · birim ${l.unit!=null?money(l.unit,cur,1):'—'} / MWh</span></dd><dt>KDV</dt><dd>${m(l.kdv)}</dd><dt>Toplam fatura</dt><dd>${m(l.total)}</dd>
+   <dl class="kv"><dt>Teslim hacmi</dt><dd>${nfM.format(a.kM)} MWh${l.fx.part?` <span class="muted">(PTF’si açıklanan günler)</span>`:''}</dd><dt>Teslim bedeli (EDB)</dt><dd>${m(a.edb)}</dd><dt>İskonto (EDBV)</dt><dd>− ${m(a.disc)}</dd>${a.vdK?`<dt>KDV erken ödeme iskontosu (VDBV)</dt><dd>− ${m(a.vdK)} <span class="muted">KDV mahsup günü (${dfmtY(a.settle)}) ödendiği için: (EDB − EDBV) × %20 × ${pr} / 360 × ${a.vdDays} gün (normal KDV vadesi ${dfmtY(a.kdvDiscUntil)})</span></dd>`:''}<dt>İkili anlaşma bedeli</dt><dd><b>${m(l.amt)}</b> <span class="muted">KDV hariç · birim ${l.unit!=null?money(l.unit,cur,1):'—'} / MWh</span></dd><dt>KDV</dt><dd>${m(l.kdv)}</dd><dt>Toplam fatura</dt><dd>${m(l.total)}</dd>
    <dt>Ön ödeme</dt><dd>${m(a.ppb)} <span class="muted">KDV hariç avans</span></dd><dt>Mahsup · ${dfmtY(a.settle)}</dt><dd><b>${m(Math.abs(ms))}</b> · ${msTxt}${a.kdvNet?' (KDV dahil)':' (KDV hariç)'}</dd>${a.kdvNet?'':`<dt>KDV ödemesi · ${dfmtY(a.kdvDate)}</dt><dd>${m(l.kdv)} · ${esc(l.firm)} öder</dd>`}</dl>
    <p class="muted" style="font-size:12px;margin:6px 0">İskonto: her gün önceki günün kalan bakiyesi × ${pr} / 360${a.incl?', mahsup günü dahil':''}. Teslim bedeli EPİAŞ ödeme vadesinde bakiyeden düşülür. PTF’si açıklanmamış gün hesaba girmez (tahmin yok).</p>
    <details><summary class="muted" style="cursor:pointer;font-size:13px">Teslim günleri (${a.days.length} gün)</summary><div class="scroll" style="max-height:300px"><table class="l mini"><thead><tr><th>Teslim</th><th>EPİAŞ vadesi</th><th>Ort. PTF</th><th>Hacim</th><th>Teslim bedeli</th></tr></thead><tbody>
@@ -2111,6 +2132,7 @@ document.addEventListener('change',e=>{
   if(e.target.id==='hidepaid'){S.hidePaid=e.target.checked;render()}
   const pf=e.target.closest('[data-ptf]');if(pf){const v=pn(pf.value);const cur={...((S.market[S.ym]||{}).ptf||{})};if(v==null)delete cur[pf.dataset.ptf];else cur[pf.dataset.ptf]=v;saveMarket(S.ym,{ptf:cur});return}
   if(e.target.id==='y_t'||e.target.id==='y_g'){const v=pn(e.target.value);saveMarket(S.ym,{[e.target.id==='y_t'?'yekT':'yekG']:v}).then(ok=>ok&&toast('YEKDEM kaydedildi'));return}
+  if(e.target.dataset&&e.target.dataset.yekc){const id=e.target.dataset.yekc,v=pn(e.target.value),cur={...((S.market[S.ym]||{}).yekTc||{})};cur[id]=v;saveMarket(S.ym,{yekTc:cur}).then(ok=>ok&&toast(v==null?'Sözleşmeye özel YEKDEM kaldırıldı':'Sözleşmeye özel YEKDEM kaydedildi'));return}
   if(e.target.id==='y_md'){const v=e.target.value||null;if(v&&v.slice(0,7)<=S.ym){toast('Mahsup tarihi teslim ayından sonra olmalı.');return}saveMarket(S.ym,{yekMd:v}).then(ok=>ok&&toast('Mahsup tarihi kaydedildi'));return}
   if(e.target.id==='acilis'){const v=pn(e.target.value);saveMarket(S.ym,{acilisTL:v==null?null:v}).then(ok=>ok&&toast('Ay başı bakiyesi kaydedildi'));return}
   if(e.target.id==='s_rate2'){const v=pn(e.target.value);saveSettings({usdRate:v&&v>0?v:null});return}
